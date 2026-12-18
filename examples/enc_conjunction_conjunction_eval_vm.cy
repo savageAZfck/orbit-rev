@@ -20,6 +20,9 @@ struct EncConjunction {
     cov_xx: i64,
     cov_yy: i64,
     cov_xy: i64,
+    cov_acc_xx: i64,
+    cov_acc_yy: i64,
+    cov_acc_xy: i64,
     bpx: i64,
     bpy: i64,
     proj_var: i64,
@@ -51,6 +54,9 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     var cov_xx = st.cov_xx;
     var cov_yy = st.cov_yy;
     var cov_xy = st.cov_xy;
+    var cov_acc_xx = st.cov_acc_xx;
+    var cov_acc_yy = st.cov_acc_yy;
+    var cov_acc_xy = st.cov_acc_xy;
     var bpx = st.bpx;
     var bpy = st.bpy;
     var proj_var = st.proj_var;
@@ -76,6 +82,9 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     proj_var += cov_yy;
     proj_var -= cov_xy;
     proj_var -= cov_xy;
+    cov_acc_xx += cov_xx;
+    cov_acc_yy += cov_yy;
+    cov_acc_xy += cov_xy;
     pc_enc_checks += pc_ok;
     return EncConjunction {
         radar_0: radar_0,
@@ -97,6 +106,9 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
         cov_xx: cov_xx,
         cov_yy: cov_yy,
         cov_xy: cov_xy,
+        cov_acc_xx: cov_acc_xx,
+        cov_acc_yy: cov_acc_yy,
+        cov_acc_xy: cov_acc_xy,
         bpx: bpx,
         bpy: bpy,
         proj_var: proj_var,
@@ -129,6 +141,9 @@ rev host fn ephemeris_release(st: EncConjunction) -> EncConjunction {
     var cov_xx = st.cov_xx;
     var cov_yy = st.cov_yy;
     var cov_xy = st.cov_xy;
+    var cov_acc_xx = st.cov_acc_xx;
+    var cov_acc_yy = st.cov_acc_yy;
+    var cov_acc_xy = st.cov_acc_xy;
     var bpx = st.bpx;
     var bpy = st.bpy;
     var proj_var = st.proj_var;
@@ -170,6 +185,9 @@ rev host fn ephemeris_release(st: EncConjunction) -> EncConjunction {
         cov_xx: cov_xx,
         cov_yy: cov_yy,
         cov_xy: cov_xy,
+        cov_acc_xx: cov_acc_xx,
+        cov_acc_yy: cov_acc_yy,
+        cov_acc_xy: cov_acc_xy,
         bpx: bpx,
         bpy: bpy,
         proj_var: proj_var,
@@ -218,6 +236,113 @@ host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
     return ppm;
 }
 
+host fn fe_sqrt(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    var y: f64 = x;
+    var i = 0;
+    while i < 60 {
+        y = 0.5 * (y + x / y);
+        i += 1;
+    }
+    return y;
+}
+
+host fn fe_exp(x: f64) -> f64 {
+    if x < 0.0 - 80.0 { return 0.0; }
+    let y: f64 = x / 16.0;
+    var acc: f64 = 1.0;
+    var term: f64 = 1.0;
+    var i = 1;
+    while i < 24 {
+        term = term * y / f64(i);
+        acc = acc + term;
+        i += 1;
+    }
+    acc = acc * acc;
+    acc = acc * acc;
+    acc = acc * acc;
+    acc = acc * acc;
+    return acc;
+}
+
+host fn fe_cos(x: f64) -> f64 {
+    let pi: f64 = 3.141592653589793;
+    let twopi: f64 = 6.283185307179586;
+    var xx: f64 = x;
+    while xx > pi { xx = xx - twopi; }
+    while xx < 0.0 - pi { xx = xx + twopi; }
+    let x2: f64 = xx * xx;
+    var acc: f64 = 1.0;
+    var term: f64 = 1.0;
+    var i = 1;
+    var q1: f64 = 1.0;
+    var q2: f64 = 2.0;
+    while i < 16 {
+        term = (0.0 - term) * x2 / (q1 * q2);
+        acc = acc + term;
+        q1 = q1 + 2.0;
+        q2 = q2 + 2.0;
+        i += 1;
+    }
+    return acc;
+}
+
+host fn fe_sin(x: f64) -> f64 {
+    let pi: f64 = 3.141592653589793;
+    let twopi: f64 = 6.283185307179586;
+    var xx: f64 = x;
+    while xx > pi { xx = xx - twopi; }
+    while xx < 0.0 - pi { xx = xx + twopi; }
+    let x2: f64 = xx * xx;
+    var acc: f64 = xx;
+    var term: f64 = xx;
+    var i = 1;
+    var q1: f64 = 2.0;
+    var q2: f64 = 3.0;
+    while i < 16 {
+        term = (0.0 - term) * x2 / (q1 * q2);
+        acc = acc + term;
+        q1 = q1 + 2.0;
+        q2 = q2 + 2.0;
+        i += 1;
+    }
+    return acc;
+}
+
+// Full 2D Foster-Estes probability integral over a disk of radius hbr in the
+// encounter plane with full 2x2 covariance (post-processed on garbled outputs).
+host fn pc_full_fe(mx: f64, my: f64, cxx: f64, cyy: f64, cxy: f64, hbr: f64) -> f64 {
+    let dcov: f64 = cxx * cyy - cxy * cxy;
+    if dcov <= 0.0 { return 0.0; }
+    if hbr <= 0.0 { return 0.0; }
+    let k00: f64 = cyy / dcov;
+    let k11: f64 = cxx / dcov;
+    let k01: f64 = (0.0 - cxy) / dcov;
+    let norm: f64 = 1.0 / (6.283185307179586 * fe_sqrt(dcov));
+    let nr = 40;
+    let nth = 80;
+    let twopi: f64 = 6.283185307179586;
+    var total: f64 = 0.0;
+    var ir = 0;
+    while ir < nr {
+        let r: f64 = (f64(ir) + 0.5) * hbr / f64(nr);
+        let wr: f64 = r * hbr / f64(nr);
+        var ring: f64 = 0.0;
+        var it = 0;
+        while it < nth {
+            let th: f64 = twopi * f64(it) / f64(nth);
+            let dx: f64 = r * fe_cos(th) - mx;
+            let dy: f64 = r * fe_sin(th) - my;
+            let q: f64 = k00 * dx * dx + 2.0 * k01 * dx * dy + k11 * dy * dy;
+            ring = ring + fe_exp(0.0 - 0.5 * q);
+            it += 1;
+        }
+        total = total + wr * (twopi / f64(nth)) * ring;
+        ir += 1;
+    }
+    return total * norm;
+}
+
 host fn initial() -> EncConjunction {
     return EncConjunction {
         radar_0: 12,
@@ -239,6 +364,9 @@ host fn initial() -> EncConjunction {
         cov_xx: 25,
         cov_yy: 16,
         cov_xy: -3,
+        cov_acc_xx: 0,
+        cov_acc_yy: 0,
+        cov_acc_xy: 0,
         bpx: 7,
         bpy: -4,
         proj_var: 0,
@@ -272,6 +400,9 @@ host fn main() -> i64 {
         cov_xx: 25,
         cov_yy: 16,
         cov_xy: -3,
+        cov_acc_xx: 0,
+        cov_acc_yy: 0,
+        cov_acc_xy: 0,
         bpx: 7,
         bpy: -4,
         proj_var: 0,
@@ -302,6 +433,9 @@ host fn main() -> i64 {
     print("out 0 ret.cov_xx", r.cov_xx);
     print("out 0 ret.cov_yy", r.cov_yy);
     print("out 0 ret.cov_xy", r.cov_xy);
+    print("out 0 ret.cov_acc_xx", r.cov_acc_xx);
+    print("out 0 ret.cov_acc_yy", r.cov_acc_yy);
+    print("out 0 ret.cov_acc_xy", r.cov_acc_xy);
     print("out 0 ret.bpx", r.bpx);
     print("out 0 ret.bpy", r.bpy);
     print("out 0 ret.proj_var", r.proj_var);

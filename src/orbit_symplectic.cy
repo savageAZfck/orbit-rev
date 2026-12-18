@@ -649,11 +649,11 @@ host fn main() -> i64 {
     print("angular_momentum_final", l_final);
     print("angular_momentum_delta", l_final - l0);
     print("kinetic_initial", k0);
-    print("quant_pos_unit_mm 10000");
-    print("quant_vel_unit_mm_s 10");
-    print("quant_tick_dt_s 1");
-    print("quant_pos_round_half_mm 5000");
-    print("quant_vel_round_half_mm_s 5");
+    print("quant_pos_unit_mm 2");
+    print("quant_vel_unit_mm_s 20");
+    print("quant_tick_dt_s 0.1");
+    print("quant_pos_round_half_mm 1");
+    print("quant_vel_round_half_mm_s 10");
     print("quant_sma_rel_bound_ppm 2");
     print("quant_period_rel_bound_ppm 3");
     let qd_leo = quant_drift(quant_regime_leo());

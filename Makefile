@@ -8,7 +8,8 @@ endif
 
 .PHONY: all build gen fonts demo demo_hq prove prove_orbit prove_debris_rewind prove_orbit_revtrain \
         prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog \
-        prove_demo prove_demo_hq prove_quantization_bounds audit_bundle verify_audit clean
+        prove_demo prove_demo_hq prove_quantization_bounds prove_operational \
+        build_ops audit_bundle verify_audit clean
 
 all: prove
 
@@ -22,6 +23,11 @@ build:
 	cd tools/ane_orbit && cargo build --release --offline
 	cd tools/verilog_export && cargo build --release --offline
 	chmod +x tests/*.sh
+
+build_ops: build
+	rustc -O --edition 2021 tools/hifi_orbit.rs -o build/hifi_orbit
+	rustc -O --edition 2021 tools/fmm_catalog.rs -o build/fmm_catalog
+	rustc -O --edition 2021 tools/crash_model.rs -o build/crash_model
 
 gen: build
 	./build/gen_orbit "$(ROOT)" > /dev/null
@@ -77,7 +83,10 @@ audit_bundle: build prove
 verify_audit: build
 	bash tests/verify_audit.sh
 
-prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_quantization_bounds prove_demo_hq demo
+prove_operational: build_ops
+	bash tests/prove_operational.sh
+
+prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_quantization_bounds prove_operational prove_demo_hq demo
 	@echo "ALL ORBIT-REV HARNESSES PASS"
 
 clean:

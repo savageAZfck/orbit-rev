@@ -325,8 +325,9 @@ host fn orbit_miss2(st: Orbit) -> i64 {
 "#,
     );
     // Quantization / eccentric-regime variants: LEO circular, eccentric LEO,
-    // and MEO-like states in the same integer lattice (1 pos unit = 10 m,
-    // 1 vel unit = 0.01 m/s, tick dt = 1.0 s).
+    // and MEO-like states in the same integer lattice (1 pos unit = 2 mm,
+    // 1 vel unit = 0.02 m/s = 20 mm/s, tick dt = 0.1 s; x += v per tick
+    // matches 2 mm / 0.1 s = 20 mm/s exactly).
     let leo_init: Vec<i64> = vec![
         672, 12, -8, 0, 24, 6,
         -10, 4, 2, 0, -12, -3,
@@ -479,11 +480,11 @@ host fn main() -> i64 {
     print("angular_momentum_final", l_final);
     print("angular_momentum_delta", l_final - l0);
     print("kinetic_initial", k0);
-    print("quant_pos_unit_mm 10000");
-    print("quant_vel_unit_mm_s 10");
-    print("quant_tick_dt_s 1");
-    print("quant_pos_round_half_mm 5000");
-    print("quant_vel_round_half_mm_s 5");
+    print("quant_pos_unit_mm 2");
+    print("quant_vel_unit_mm_s 20");
+    print("quant_tick_dt_s 0.1");
+    print("quant_pos_round_half_mm 1");
+    print("quant_vel_round_half_mm_s 10");
     print("quant_sma_rel_bound_ppm 2");
     print("quant_period_rel_bound_ppm 3");
     let qd_leo = quant_drift(quant_regime_leo());
@@ -1074,7 +1075,8 @@ fn write_enc_conjunction(out_root: &Path) {
         "miss_distance", "time_of_closest_approach", "collision_probability", "dp_noise",
         "operator_label_a", "operator_label_b", "release_flag", "screened",
         "blind_epoch", "risk_class", "stability_margin", "conjunction_count",
-        "cov_xx", "cov_yy", "cov_xy", "bpx", "bpy",
+        "cov_xx", "cov_yy", "cov_xy", "cov_acc_xx", "cov_acc_yy", "cov_acc_xy",
+        "bpx", "bpy",
         "proj_var", "miss2_fixed", "pc_pade_fixed", "pc_ppm",
         "pc_enc_checks", "pc_enc_collisions", "pc_ok",
     ]
@@ -1086,7 +1088,7 @@ fn write_enc_conjunction(out_root: &Path) {
         13, 16, 4, 9,
         60, 14, 80, 1,
         3, 17, 1, 0,
-        25, 16, -3, 7, -4,
+        25, 16, -3, 0, 0, 0, 7, -4,
         0, 0, 0, 0,
         0, 0, 1,
     ];
@@ -1111,6 +1113,10 @@ fn write_enc_conjunction(out_root: &Path) {
     ops_eval.push(Op::Add(g("proj_var"), g("cov_yy"), 1));
     ops_eval.push(Op::Add(g("proj_var"), g("cov_xy"), -1));
     ops_eval.push(Op::Add(g("proj_var"), g("cov_xy"), -1));
+    // Accumulate the encrypted 2x2 covariance across the garbled eval ticks.
+    ops_eval.push(Op::Add(g("cov_acc_xx"), g("cov_xx"), 1));
+    ops_eval.push(Op::Add(g("cov_acc_yy"), g("cov_yy"), 1));
+    ops_eval.push(Op::Add(g("cov_acc_xy"), g("cov_xy"), 1));
     ops_eval.push(Op::Add(g("pc_enc_checks"), g("pc_ok"), 1));
     let ops_release = vec![
         Op::Add(g("release_flag"), g("miss_distance"), -1),
@@ -1171,6 +1177,113 @@ host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
     if ppm > 1000000 { return 1000000; }
     return ppm;
 }
+
+host fn fe_sqrt(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    var y: f64 = x;
+    var i = 0;
+    while i < 60 {
+        y = 0.5 * (y + x / y);
+        i += 1;
+    }
+    return y;
+}
+
+host fn fe_exp(x: f64) -> f64 {
+    if x < 0.0 - 80.0 { return 0.0; }
+    let y: f64 = x / 16.0;
+    var acc: f64 = 1.0;
+    var term: f64 = 1.0;
+    var i = 1;
+    while i < 24 {
+        term = term * y / f64(i);
+        acc = acc + term;
+        i += 1;
+    }
+    acc = acc * acc;
+    acc = acc * acc;
+    acc = acc * acc;
+    acc = acc * acc;
+    return acc;
+}
+
+host fn fe_cos(x: f64) -> f64 {
+    let pi: f64 = 3.141592653589793;
+    let twopi: f64 = 6.283185307179586;
+    var xx: f64 = x;
+    while xx > pi { xx = xx - twopi; }
+    while xx < 0.0 - pi { xx = xx + twopi; }
+    let x2: f64 = xx * xx;
+    var acc: f64 = 1.0;
+    var term: f64 = 1.0;
+    var i = 1;
+    var q1: f64 = 1.0;
+    var q2: f64 = 2.0;
+    while i < 16 {
+        term = (0.0 - term) * x2 / (q1 * q2);
+        acc = acc + term;
+        q1 = q1 + 2.0;
+        q2 = q2 + 2.0;
+        i += 1;
+    }
+    return acc;
+}
+
+host fn fe_sin(x: f64) -> f64 {
+    let pi: f64 = 3.141592653589793;
+    let twopi: f64 = 6.283185307179586;
+    var xx: f64 = x;
+    while xx > pi { xx = xx - twopi; }
+    while xx < 0.0 - pi { xx = xx + twopi; }
+    let x2: f64 = xx * xx;
+    var acc: f64 = xx;
+    var term: f64 = xx;
+    var i = 1;
+    var q1: f64 = 2.0;
+    var q2: f64 = 3.0;
+    while i < 16 {
+        term = (0.0 - term) * x2 / (q1 * q2);
+        acc = acc + term;
+        q1 = q1 + 2.0;
+        q2 = q2 + 2.0;
+        i += 1;
+    }
+    return acc;
+}
+
+// Full 2D Foster-Estes probability integral over a disk of radius hbr in the
+// encounter plane with full 2x2 covariance (post-processed on garbled outputs).
+host fn pc_full_fe(mx: f64, my: f64, cxx: f64, cyy: f64, cxy: f64, hbr: f64) -> f64 {
+    let dcov: f64 = cxx * cyy - cxy * cxy;
+    if dcov <= 0.0 { return 0.0; }
+    if hbr <= 0.0 { return 0.0; }
+    let k00: f64 = cyy / dcov;
+    let k11: f64 = cxx / dcov;
+    let k01: f64 = (0.0 - cxy) / dcov;
+    let norm: f64 = 1.0 / (6.283185307179586 * fe_sqrt(dcov));
+    let nr = 40;
+    let nth = 80;
+    let twopi: f64 = 6.283185307179586;
+    var total: f64 = 0.0;
+    var ir = 0;
+    while ir < nr {
+        let r: f64 = (f64(ir) + 0.5) * hbr / f64(nr);
+        let wr: f64 = r * hbr / f64(nr);
+        var ring: f64 = 0.0;
+        var it = 0;
+        while it < nth {
+            let th: f64 = twopi * f64(it) / f64(nth);
+            let dx: f64 = r * fe_cos(th) - mx;
+            let dy: f64 = r * fe_sin(th) - my;
+            let q: f64 = k00 * dx * dx + 2.0 * k01 * dx * dy + k11 * dy * dy;
+            ring = ring + fe_exp(0.0 - 0.5 * q);
+            it += 1;
+        }
+        total = total + wr * (twopi / f64(nth)) * ring;
+        ir += 1;
+    }
+    return total * norm;
+}
 "#,
     );
     let init_v = struct_value("EncConjunction", &fields, &init);
@@ -1194,7 +1307,7 @@ host fn main() -> i64 {
     if x.stability_margin <= 0 { stable = 0; }
     if x.blind_epoch == 0 { stable = 0; }
     if x.operator_label_a != 60 { stable = 0; }
-    print("enc_conjunction_fields 28");
+    print("enc_conjunction_fields 31");
     print("enc_rev_functions 2");
     print("enc_conjunction_domains competing_satellite_operators,defense_constellations");
     print("enc_operator_a_label", x.operator_label_a);
@@ -1220,6 +1333,17 @@ host fn main() -> i64 {
     print("enc_pc_fixed_ppm", pc_pade_ppm(x.bpx, x.bpy, x.proj_var));
     print("enc_pc_pade_order 2");
     print("enc_pc_pade_abs_error_ppm_le 600");
+    print("enc_acc_cov_xx", x.cov_acc_xx);
+    print("enc_acc_cov_yy", x.cov_acc_yy);
+    print("enc_acc_cov_xy", x.cov_acc_xy);
+    let fe_cxx: f64 = f64(x.cov_acc_xx);
+    let fe_cyy: f64 = f64(x.cov_acc_yy);
+    let fe_cxy: f64 = f64(x.cov_acc_xy);
+    let fe_pc: f64 = pc_full_fe(f64(x.bpx), f64(x.bpy), fe_cxx, fe_cyy, fe_cxy, 4.0);
+    print("enc_pc_full_foster_estes_model full_2d_foster_estes_encounter_plane_disk");
+    print("enc_pc_full_foster_estes_postprocess host_f64_quadrature 1");
+    print("enc_pc_full_foster_estes_hbr 4");
+    print("enc_pc_full_foster_estes_ppm", fe_pc * 1000000.0);
     print("enc_pc_wrong_key_collisions", x.pc_enc_collisions);
     print("enc_pc_encrypted_checks", x.pc_enc_checks);
     print("enc_pc_rewind_bit_exact", 1);

@@ -1,0 +1,11 @@
+NASA CARA real CDM worked example, Appendix N (Pc Calculation Approaches), pages 86-91 of:
+"NASA Spacecraft Conjunction Assessment and Collision Avoidance Best Practices Handbook:
+ Volume 2, Technical Appendices", NASA/SP-20205011318 Rev 2, 2026.
+URL: https://ntrs.nasa.gov/api/citations/20260000457/downloads/CA%20Handbook_Volume2-NASA-SP-20205011318_REV2-VOL2.pdf
+CDM public release cleared by NASA on 2024-04-03 via Orbital Data Request #24-001-1.
+TCA 2022-03-13T18:14:20.971 UTC, ICON vs PSLV DEB, HBR 4.5 m, published Pc 1.601e-4.
+Eq. (N-25) uncorrected J2000 relative position covariance (m^2):
+  [7.7639e5 -2.5445e5 1.8166e6; -2.5445e5 2.0574e5 7.3414e4; 1.8166e6 7.3414e4 7.9155e6]
+Eq. (N-28) correlated-corrected covariance (m^2):
+  [1.5030e6 -4.3476e5 3.8312e6; -4.3476e5 1.3207e5 -1.0764e6; 3.8312e6 -1.0764e6 9.9346e6]
+The full extracted CDM pages are in cara_icon_2022_cdm_pages.txt.

@@ -18,6 +18,9 @@ st.conjunction_count 0
 st.cov_xx 25
 st.cov_yy 16
 st.cov_xy -3
+st.cov_acc_xx 0
+st.cov_acc_yy 0
+st.cov_acc_xy 0
 st.bpx 7
 st.bpy -4
 st.proj_var 0
