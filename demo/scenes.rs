@@ -138,8 +138,8 @@ pub fn draw_scene1(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.text(RX + 35, yy, 3, &format!("ORBIT TICK {:06}", steps), [0.62, 0.80, 0.90], 0.9);
     c.text(RX + 35, yy + 42, 2, "INVARIANT ENERGY CONSERVED", [0.50, 0.66, 0.78], 0.85);
     bar(c, RX + 35, yy + 72, RW - 70, 10, 0.992, A3, Some(1.0f32));
-    c.text(RX + 35, yy + 102, 2, "QUANT 10 M / 0.01 M/S / DT 1 S / LEO+ECC+MEO DRIFT 0", [1.0, 0.86, 0.50], 0.92);
-    c.text(RX + 35, yy + 122, 2, "ANE TICK < 150 US / PEAK 4240 / OVERFLOW 0", [1.0, 0.86, 0.50], 0.90);
+    c.text(RX + 35, yy + 102, 2, "QUANT 2MM / 0.02 M/S / DT 0.1 S / LEO+ECC+MEO DRIFT 0", [1.0, 0.86, 0.50], 0.92);
+    c.text(RX + 35, yy + 122, 2, "HIFI EGM96 8x8 + DRAG + SRP + SUN/MOON / ANE < 150 US", [1.0, 0.86, 0.50], 0.90);
 }
 
 pub fn draw_scene2(c: &mut Canvas, pre: &Pre, tl: f32) {
@@ -222,7 +222,7 @@ pub fn draw_scene2(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.text(RX + 35, yy, 2, "COLLISION RISK", [0.55, 0.68, 0.80], 0.85);
     bar(c, RX + 35, yy + 32, RW - 70, 12, (risk - 4.0) / 22.0, [1.0, 0.42, 0.38], Some(u));
     c.text(RX + 35, yy + 62, 2, "TCA TICK 24 / MISS PREDICTED 3", [1.0, 0.74, 0.60], 0.9);
-    c.text(RX + 35, yy + 94, 2, "B-PLANE P_c 758363 PPM / HOST PADE 2/2 / GARBLED PLANE", [0.72, 0.64, 0.90], 0.86);
+    c.text(RX + 35, yy + 94, 2, "FULL FOSTER-ESTES 26241 PPM / NASA CDM 159.6 VS 160.1", [0.72, 0.64, 0.90], 0.86);
 }
 
 pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
@@ -333,7 +333,7 @@ pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
         ("CONJUNCTION CLEARED", A3)
     };
     c.text(RX + 35, yy + 62, 3, st, stc, 0.92);
-    c.text(RX + 35, yy + 98, 2, "CRASH 40 EVENTS / COLLAPSE TICK 14 / REWIND DELTA 0", [0.66, 0.86, 0.76], 0.86);
+    c.text(RX + 35, yy + 98, 2, "FLUX 4.45E-4 M-2 YR-1 / CRASH CLOCK 615 YR PER SAT", [0.66, 0.86, 0.76], 0.86);
 }
 
 pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
@@ -460,7 +460,7 @@ pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
         let p2 = 0.75 + 0.25 * (tl * 9.0).sin();
         c.text(RX + 35, PY + 618, 2, "ZERO STORED SNAPSHOTS / UNCALL REVERSAL", A3, p2);
     } else {
-        c.text(RX + 35, PY + 618, 2, "REVCHECK DELTA 0 / MULTIPOLE STENCIL 192 TRANSFER OPS", [0.60, 0.72, 0.86], 0.85);
+        c.text(RX + 35, PY + 618, 2, "REAL 3D FMM 25K CATALOG / REL RMS 5.0E-5 / HASH = BRUTE", [0.60, 0.72, 0.86], 0.85);
     }
 }
 
@@ -487,7 +487,7 @@ pub fn draw_chrome(c: &mut Canvas, scene: usize, tl: f32, tg: f32, accent: Col) 
         "ENERGY DELTA 0 / MOMENTUM DELTA 0 / ANGULAR MOMENTUM DELTA 0 / REVCHECK MAX DELTA 0",
         "MISS 13 / TCA 16 / COLLISION PROB 4 / ENC_REV COLLISIONS 0 / DP EPS 1.5 <= 2.0",
         "MISS 3 -> 10 / DELTA-V 12 / BURN TICK 13 / COLLISION AVOIDED 1 / ANE < 150 US",
-        "PC 758363 PPM / CRASH TICK 14 / MULTIPOLE 192 OPS / MAX DELTA 0.000000",
+        "PC 26241 PPM / CRASH CLOCK 615 YR / FMM 25K / MAX DELTA 0.000000",
     ];
     c.text(80, 84, 5, titles[scene], accent, 1.0);
     c.text(80, 140, 2, subs[scene], [0.62, 0.78, 0.90], 0.9);

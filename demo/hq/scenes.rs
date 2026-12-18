@@ -198,7 +198,7 @@ pub fn draw_scene1(c: &mut Canvas, pre: &Pre, tl: f32) {
 
     // Bottom stat line.
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "ENERGY DELTA 0 / MOMENTUM DELTA 0 / ANGULAR MOMENTUM DELTA 0 / REVCHECK MAX DELTA 0", 0.7, [0.58, 0.80, 0.92], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "QUANT 10 M / 0.01 M/S / DT 1 S / LEO+ECC+MEO DRIFT 0 / PEAK 4240 / OVERFLOW 0", 0.6, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "QUANT 2MM / 0.02 M/S / DT 0.1 S / EGM96 8x8 + DRAG + SRP + SUN/MOON / DRIFT 0", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 2
@@ -371,10 +371,10 @@ pub fn draw_scene2(c: &mut Canvas, pre: &Pre, tl: f32) {
     let chip_y = yy + 78.0;
     c.rrect(x, chip_y, right - x, 26.0, 7.0, mulc(accent, 0.10), 0.85);
     c.rrect_stroke(x, chip_y, right - x, 26.0, 7.0, 0.8, accent, 0.35);
-    c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "B-PLANE P_c 758363 PPM / HOST PADE 2/2 / GARBLED PROJECTION / WRONG-KEY 0", 0.4, [0.86, 0.80, 1.0], 0.92, Align::Left);
+    c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "FULL FOSTER-ESTES P_c 26241 PPM / NASA CDM 159.6 VS 160.1 PPM / 31 FIELDS", 0.4, [0.86, 0.80, 1.0], 0.92, Align::Left);
 
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "COMPOSED EPS 1.5 <= BUDGET 2.0 / WRONG-KEY COLLISIONS 0 / OVER-BUDGET FAILS CLOSED", 0.6, [0.74, 0.62, 0.94], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "2D B-PLANE COVARIANCE 25 16 -3 / PROJECTED VAR 376 / GARBLED PROJECTION + HOST PADE 2/2", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "GARBLED 2x2 COV ACC 200 128 -24 / FULL 2D FOSTER-ESTES DISK INTEGRAL / HBR 4 / MC 88 PPM", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 3
@@ -522,7 +522,7 @@ pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "CRASH EXPOSURE 40 EVENTS / 48 S / COLLAPSE TICK 14 / REWIND DELTA 0", 0.4, [0.82, 0.96, 0.88], 0.92, Align::Left);
 
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "MISS 3 -> 10 / DELTA-V 12 / BURN TICK 13 / COLLISION AVOIDED 1 / ANE < 150 US", 0.6, [0.72, 0.98, 0.78], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "CLOSE-CONJUNCTION EXPOSURE 40 / 10 PAIRS / TRIGGER PAIR 3 TICK 3 / COLLAPSE TICK 14", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "CALIBRATED FLUX 4.45E-4 M-2 YR-1 / CRASH CLOCK 615 YR PER SAT / 10K CONSTELLATION 0.0615 YR", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 4
@@ -698,8 +698,8 @@ pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
         c.text(x, PY + 596.0, 9.5, &pre.f_mono, "REVCHECK MAX DELTA 0 / NO STATE LOSS", 0.7, [0.60, 0.72, 0.86], 0.88, Align::Left);
     }
 
-    c.text(64.0, 900.0, 10.0, &pre.f_mono, "MULTIPOLE STENCIL 192 TRANSFER OPS / 320 OPS PER TICK / MESH MOMENTUM DELTA 0 / MAX DELTA 0.000000", 0.5, [0.90, 0.82, 0.66], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "3-LEVEL CONSERVATIVE CELL-OPENING STENCIL / 32 CELLS / 256 PACKED LANES / SHARDS 2", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 900.0, 10.0, &pre.f_mono, "REAL 3D FMM 25K CATALOG / REL RMS 5.0E-5 / 5.5X VS DIRECT / HASH == BRUTE FORCE / MAX DELTA 0", 0.5, [0.90, 0.82, 0.66], 0.88, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "MULTIPOLE STENCIL 192 OPS / 320 OPS PER TICK / 32 CELLS / 256 PACKED LANES / SHARDS 2 / MOMENTUM DELTA 0", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ intro / outro
@@ -774,8 +774,8 @@ pub fn draw_outro(c: &mut Canvas, pre: &Pre, tl: f32) {
     let cards: [(&str, &str, Col); 6] = [
         ("MAX|DELTA|", "0.000000", A4),
         ("LANDAUER COST", "0.000E0 J", A3),
-        ("REVCHECK DELTA", "0", A1),
-        ("CONSTELLATION", "1024 OBJECTS", A1),
+        ("FULL FOSTER-ESTES", "26241 PPM", A1),
+        ("CATALOG SCALE", "25,000 OBJECTS", A1),
         ("BASE ANE TICK", "p50 89.3 US", A3),
         ("VERILOG == VM == ANE", "BIT-EXACT", A2),
     ];
