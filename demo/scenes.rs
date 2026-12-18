@@ -222,7 +222,7 @@ pub fn draw_scene2(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.text(RX + 35, yy, 2, "COLLISION RISK", [0.55, 0.68, 0.80], 0.85);
     bar(c, RX + 35, yy + 32, RW - 70, 12, (risk - 4.0) / 22.0, [1.0, 0.42, 0.38], Some(u));
     c.text(RX + 35, yy + 62, 2, "TCA TICK 24 / MISS PREDICTED 3", [1.0, 0.74, 0.60], 0.9);
-    c.text(RX + 35, yy + 94, 2, "FOSTER-ESTES PC 744195 PPM / PADE 2/2 / 27,952 GATES", [0.72, 0.64, 0.90], 0.86);
+    c.text(RX + 35, yy + 94, 2, "B-PLANE P_c 758363 PPM / HOST PADE 2/2 / GARBLED PLANE", [0.72, 0.64, 0.90], 0.86);
 }
 
 pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
@@ -333,7 +333,7 @@ pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
         ("CONJUNCTION CLEARED", A3)
     };
     c.text(RX + 35, yy + 62, 3, st, stc, 0.92);
-    c.text(RX + 35, yy + 98, 2, "CRASH CLOCK COLLAPSE 1 S / CASCADE REWIND DELTA 0", [0.66, 0.86, 0.76], 0.86);
+    c.text(RX + 35, yy + 98, 2, "CRASH 40 EVENTS / COLLAPSE TICK 14 / REWIND DELTA 0", [0.66, 0.86, 0.76], 0.86);
 }
 
 pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
@@ -460,7 +460,7 @@ pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
         let p2 = 0.75 + 0.25 * (tl * 9.0).sin();
         c.text(RX + 35, PY + 618, 2, "ZERO STORED SNAPSHOTS / UNCALL REVERSAL", A3, p2);
     } else {
-        c.text(RX + 35, PY + 618, 2, "REVCHECK DELTA 0 / O(N LOG N) MULTIPOLE 10240 OPS", [0.60, 0.72, 0.86], 0.85);
+        c.text(RX + 35, PY + 618, 2, "REVCHECK DELTA 0 / MULTIPOLE STENCIL 192 TRANSFER OPS", [0.60, 0.72, 0.86], 0.85);
     }
 }
 
@@ -487,7 +487,7 @@ pub fn draw_chrome(c: &mut Canvas, scene: usize, tl: f32, tg: f32, accent: Col) 
         "ENERGY DELTA 0 / MOMENTUM DELTA 0 / ANGULAR MOMENTUM DELTA 0 / REVCHECK MAX DELTA 0",
         "MISS 13 / TCA 16 / COLLISION PROB 4 / ENC_REV COLLISIONS 0 / DP EPS 1.5 <= 2.0",
         "MISS 3 -> 10 / DELTA-V 12 / BURN TICK 13 / COLLISION AVOIDED 1 / ANE < 150 US",
-        "PC 744195 PPM / CRASH CLOCK 1 S / MULTIPOLE 10240 OPS / MAX DELTA 0.000000",
+        "PC 758363 PPM / CRASH TICK 14 / MULTIPOLE 192 OPS / MAX DELTA 0.000000",
     ];
     c.text(80, 84, 5, titles[scene], accent, 1.0);
     c.text(80, 140, 2, subs[scene], [0.62, 0.78, 0.90], 0.9);

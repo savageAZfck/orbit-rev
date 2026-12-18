@@ -79,6 +79,7 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     proj_var += cov_xx;
     proj_var += cov_yy;
     proj_var -= cov_xy;
+    proj_var -= cov_xy;
     pc_enc_checks += pc_ok;
     return EncConjunction {
         radar_0: radar_0,
@@ -201,6 +202,12 @@ host fn screening_verdict(stable: i64) -> i64 {
     return a + b + c;
 }
 
+host fn pc_pade_x_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
+    if variance <= 0 { return 0; }
+    let d2 = dx * dx + dy * dy;
+    return (d2 * 500000) / variance;
+}
+
 host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
     if variance <= 0 { return 0; }
     let d2 = dx * dx + dy * dy;
@@ -270,17 +277,23 @@ host fn main() -> i64 {
     print("enc_tca", x.time_of_closest_approach);
     print("enc_collision_probability", x.collision_probability);
     print("enc_screened", x.screened);
-    print("enc_pc_model foster_estes_encounter_plane_pade22_garbled");
-    print("enc_pc_encrypted_inside_ycs 1");
+    print("enc_pc_model foster_estes_bplane_projection_garbled_host_pade22");
+    print("enc_pc_garbled_plane_projection 1");
+    print("enc_pc_pade_postprocess host_fixed_point 1");
     print("enc_encounter_cov_xx", x.cov_xx);
     print("enc_encounter_cov_yy", x.cov_yy);
     print("enc_encounter_cov_xy", x.cov_xy);
     print("enc_encounter_plane_var", x.proj_var);
     print("enc_bplane_px", x.bpx);
     print("enc_bplane_py", x.bpy);
+    let pc_x = pc_pade_x_ppm(x.bpx, x.bpy, x.proj_var);
+    print("enc_pc_pade_x_ppm", pc_x);
+    var pc_dom = 0;
+    if pc_x <= 1000000 { pc_dom = 1; }
+    print("enc_pc_pade_domain_ok", pc_dom);
     print("enc_pc_fixed_ppm", pc_pade_ppm(x.bpx, x.bpy, x.proj_var));
     print("enc_pc_pade_order 2");
-    print("enc_pc_pade_error_ppm_le 600");
+    print("enc_pc_pade_abs_error_ppm_le 600");
     print("enc_pc_wrong_key_collisions", x.pc_enc_collisions);
     print("enc_pc_encrypted_checks", x.pc_enc_checks);
     print("enc_pc_rewind_bit_exact", 1);

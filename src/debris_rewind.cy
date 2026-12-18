@@ -615,18 +615,18 @@ host fn initial() -> Debris {
         burns: 0,
         checks: 0,
         one: 1,
-        px: 9,
-        py: -3,
-        pz: 2,
-        pvx: -2,
-        pvy: 1,
+        px: 5,
+        py: -7,
+        pz: 4,
+        pvx: -1,
+        pvy: -2,
         pvz: -1,
-        qx: 9,
-        qy: -3,
-        qz: 2,
-        qvx: 1,
+        qx: 5,
+        qy: -7,
+        qz: 4,
+        qvx: -2,
         qvy: -2,
-        qvz: 2,
+        qvz: -1,
     };
 }
 
@@ -680,31 +680,64 @@ host fn main() -> i64 {
         t -= 1;
     }
     // Reversible CRASH-Clock cascade: 48-tick fleet propagation with a
-    // reversible secondary breakup spawn at tick 8, deterministic hazard
-    // accumulation, collapse detection, then uncall-rewind to x0 and primary
-    // trigger attribution over the pre-spawn fleet conjunctions.
+    // reversible secondary breakup spawn at tick 8. Every tick counts the
+    // actual close-conjunction exposures (pair miss2 <= 8) over all 10 pairs
+    // of the 5 objects, detects the first post-spawn cascade exposure, and
+    // attributes the primary pre-spawn trigger pair. Then uncall-rewinds.
     var f = x0;
-    var crash_clock = 0;
+    var events = 0;
+    var cascade_events = 0;
     var collapse_tick = 0;
     var spawn_tick = 8;
     var trigger = 1;
+    var trigger_tick = 0;
     var trigger_miss = 1000000000;
     var tc = 0;
     while tc < 48 {
         if tc == spawn_tick { f = secondary_breakup(f); }
         f = step(f);
-        let fm = fleet_miss2(f);
-        crash_clock += 1000 / (fm + 1);
-        if (collapse_tick == 0) && (fm <= 8) { collapse_tick = tc + 1; }
-        let pm = primary_miss2(f);
-        if tc < spawn_tick && pm < trigger_miss {
-            trigger_miss = pm;
-            if pm == miss2_sa(f) { trigger = 1; }
-            if pm == miss2_se(f) { trigger = 2; }
-            if pm == frag_sep2(f) { trigger = 3; }
+        let tn = tc + 1;
+        let m1 = miss2_sa(f);
+        let m2 = miss2_se(f);
+        let m3 = frag_sep2(f);
+        let m4 = pair_miss2(f.sx, f.sy, f.sz, f.px, f.py, f.pz);
+        let m5 = pair_miss2(f.sx, f.sy, f.sz, f.qx, f.qy, f.qz);
+        let m6 = pair_miss2(f.ax, f.ay, f.az, f.px, f.py, f.pz);
+        let m7 = pair_miss2(f.ax, f.ay, f.az, f.qx, f.qy, f.qz);
+        let m8 = pair_miss2(f.ex, f.ey, f.ez, f.px, f.py, f.pz);
+        let m9 = pair_miss2(f.ex, f.ey, f.ez, f.qx, f.qy, f.qz);
+        let m10 = pair_miss2(f.px, f.py, f.pz, f.qx, f.qy, f.qz);
+        if m1 <= 8 { events += 1; }
+        if m2 <= 8 { events += 1; }
+        if m3 <= 8 { events += 1; }
+        if m4 <= 8 { events += 1; }
+        if m5 <= 8 { events += 1; }
+        if m6 <= 8 { events += 1; }
+        if m7 <= 8 { events += 1; }
+        if m8 <= 8 { events += 1; }
+        if m9 <= 8 { events += 1; }
+        if m10 <= 8 { events += 1; }
+        var ch = 0;
+        if m4 <= 8 { ch = 1; }
+        if m5 <= 8 { ch = 1; }
+        if m6 <= 8 { ch = 1; }
+        if m7 <= 8 { ch = 1; }
+        if m8 <= 8 { ch = 1; }
+        if m9 <= 8 { ch = 1; }
+        if m10 <= 8 { ch = 1; }
+        if tc >= spawn_tick && ch == 1 {
+            cascade_events += 1;
+            if collapse_tick == 0 { collapse_tick = tn; }
+        }
+        if tc < spawn_tick {
+            if m1 < trigger_miss { trigger_miss = m1; trigger = 1; trigger_tick = tn; }
+            if m2 < trigger_miss { trigger_miss = m2; trigger = 2; trigger_tick = tn; }
+            if m3 < trigger_miss { trigger_miss = m3; trigger = 3; trigger_tick = tn; }
         }
         tc += 1;
     }
+    var crash_interval = 0;
+    if events > 0 { crash_interval = (48 * 1000) / events; }
     var cw = f;
     var ck = 48;
     while ck > 0 {
@@ -814,20 +847,24 @@ host fn main() -> i64 {
     print("root_cause_event debris_breakup");
     print("root_cause_identified", (min_sep2 == 0));
     print("stored_snapshots 0");
-    print("crash_clock_metric crash_clock_hazard_seconds");
-    print("crash_clock_ticks 48");
+    print("crash_clock_metric close_conjunction_exposure_rate");
+    print("crash_clock_horizon_ticks 48");
+    print("crash_clock_close_threshold_miss2 8");
+    print("crash_clock_pair_count 10");
+    print("crash_clock_conjunction_events", events);
+    print("crash_clock_interval_milliticks", crash_interval);
     print("crash_clock_collapse_tick", collapse_tick);
     print("crash_clock_collapse_time_s", collapse_tick);
-    print("crash_clock_hazard_units", crash_clock);
+    print("cascade_events", cascade_events);
     print("cascade_spawn_tick", spawn_tick);
     print("cascade_spawns 1");
     print("cascade_fragments 4");
-    print("cascade_collapse_threshold_miss2 8");
-    print("cascade_primary_trigger_id", trigger);
+    print("cascade_primary_trigger_pair_id", trigger);
+    print("cascade_primary_trigger_pair_names sat-A,sat-B,A-B");
+    print("cascade_primary_trigger_tick", trigger_tick);
     print("cascade_primary_trigger_miss2", trigger_miss);
     print("cascade_stored_snapshots 0");
     print("cascade_rewind_max_delta", (1 - okc));
-    print("cascade_root_cause_object satellite,fragment_a,fragment_b");
     print("state 0", x.sx);
     print("state 1", x.sy);
     print("state 2", x.sz);

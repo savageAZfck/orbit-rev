@@ -567,8 +567,8 @@ fn write_debris_rewind(out_root: &Path) {
         7, -5, 3, -2, -3, 2, // debris fragment B
         5, 5, -2, // avoidance burn delta-v register
         0, 0, 1, // burns, checks, one
-        9, -3, 2, -2, 1, -1, // secondary fragment P
-        9, -3, 2, 1, -2, 2, // tertiary fragment Q
+        5, -7, 4, -1, -2, -1, // secondary fragment P (tracks the satellite)
+        5, -7, 4, -2, -2, -1, // tertiary fragment Q
     ];
     let mut ops_kick = Vec::new();
     for (s, a, e, sv, av, ev) in [
@@ -765,31 +765,64 @@ host fn main() -> i64 {
         t -= 1;
     }
     // Reversible CRASH-Clock cascade: 48-tick fleet propagation with a
-    // reversible secondary breakup spawn at tick 8, deterministic hazard
-    // accumulation, collapse detection, then uncall-rewind to x0 and primary
-    // trigger attribution over the pre-spawn fleet conjunctions.
+    // reversible secondary breakup spawn at tick 8. Every tick counts the
+    // actual close-conjunction exposures (pair miss2 <= 8) over all 10 pairs
+    // of the 5 objects, detects the first post-spawn cascade exposure, and
+    // attributes the primary pre-spawn trigger pair. Then uncall-rewinds.
     var f = x0;
-    var crash_clock = 0;
+    var events = 0;
+    var cascade_events = 0;
     var collapse_tick = 0;
     var spawn_tick = 8;
     var trigger = 1;
+    var trigger_tick = 0;
     var trigger_miss = 1000000000;
     var tc = 0;
     while tc < 48 {
         if tc == spawn_tick { f = secondary_breakup(f); }
         f = step(f);
-        let fm = fleet_miss2(f);
-        crash_clock += 1000 / (fm + 1);
-        if (collapse_tick == 0) && (fm <= 8) { collapse_tick = tc + 1; }
-        let pm = primary_miss2(f);
-        if tc < spawn_tick && pm < trigger_miss {
-            trigger_miss = pm;
-            if pm == miss2_sa(f) { trigger = 1; }
-            if pm == miss2_se(f) { trigger = 2; }
-            if pm == frag_sep2(f) { trigger = 3; }
+        let tn = tc + 1;
+        let m1 = miss2_sa(f);
+        let m2 = miss2_se(f);
+        let m3 = frag_sep2(f);
+        let m4 = pair_miss2(f.sx, f.sy, f.sz, f.px, f.py, f.pz);
+        let m5 = pair_miss2(f.sx, f.sy, f.sz, f.qx, f.qy, f.qz);
+        let m6 = pair_miss2(f.ax, f.ay, f.az, f.px, f.py, f.pz);
+        let m7 = pair_miss2(f.ax, f.ay, f.az, f.qx, f.qy, f.qz);
+        let m8 = pair_miss2(f.ex, f.ey, f.ez, f.px, f.py, f.pz);
+        let m9 = pair_miss2(f.ex, f.ey, f.ez, f.qx, f.qy, f.qz);
+        let m10 = pair_miss2(f.px, f.py, f.pz, f.qx, f.qy, f.qz);
+        if m1 <= 8 { events += 1; }
+        if m2 <= 8 { events += 1; }
+        if m3 <= 8 { events += 1; }
+        if m4 <= 8 { events += 1; }
+        if m5 <= 8 { events += 1; }
+        if m6 <= 8 { events += 1; }
+        if m7 <= 8 { events += 1; }
+        if m8 <= 8 { events += 1; }
+        if m9 <= 8 { events += 1; }
+        if m10 <= 8 { events += 1; }
+        var ch = 0;
+        if m4 <= 8 { ch = 1; }
+        if m5 <= 8 { ch = 1; }
+        if m6 <= 8 { ch = 1; }
+        if m7 <= 8 { ch = 1; }
+        if m8 <= 8 { ch = 1; }
+        if m9 <= 8 { ch = 1; }
+        if m10 <= 8 { ch = 1; }
+        if tc >= spawn_tick && ch == 1 {
+            cascade_events += 1;
+            if collapse_tick == 0 { collapse_tick = tn; }
+        }
+        if tc < spawn_tick {
+            if m1 < trigger_miss { trigger_miss = m1; trigger = 1; trigger_tick = tn; }
+            if m2 < trigger_miss { trigger_miss = m2; trigger = 2; trigger_tick = tn; }
+            if m3 < trigger_miss { trigger_miss = m3; trigger = 3; trigger_tick = tn; }
         }
         tc += 1;
     }
+    var crash_interval = 0;
+    if events > 0 { crash_interval = (48 * 1000) / events; }
     var cw = f;
     var ck = 48;
     while ck > 0 {
@@ -832,20 +865,24 @@ host fn main() -> i64 {
     print("root_cause_event debris_breakup");
     print("root_cause_identified", (min_sep2 == 0));
     print("stored_snapshots 0");
-    print("crash_clock_metric crash_clock_hazard_seconds");
-    print("crash_clock_ticks 48");
+    print("crash_clock_metric close_conjunction_exposure_rate");
+    print("crash_clock_horizon_ticks 48");
+    print("crash_clock_close_threshold_miss2 8");
+    print("crash_clock_pair_count 10");
+    print("crash_clock_conjunction_events", events);
+    print("crash_clock_interval_milliticks", crash_interval);
     print("crash_clock_collapse_tick", collapse_tick);
     print("crash_clock_collapse_time_s", collapse_tick);
-    print("crash_clock_hazard_units", crash_clock);
+    print("cascade_events", cascade_events);
     print("cascade_spawn_tick", spawn_tick);
     print("cascade_spawns 1");
     print("cascade_fragments 4");
-    print("cascade_collapse_threshold_miss2 8");
-    print("cascade_primary_trigger_id", trigger);
+    print("cascade_primary_trigger_pair_id", trigger);
+    print("cascade_primary_trigger_pair_names sat-A,sat-B,A-B");
+    print("cascade_primary_trigger_tick", trigger_tick);
     print("cascade_primary_trigger_miss2", trigger_miss);
     print("cascade_stored_snapshots 0");
     print("cascade_rewind_max_delta", (1 - okc));
-    print("cascade_root_cause_object satellite,fragment_a,fragment_b");
 "#,
     );
     emit_state_lines(&mut main, "x", &fields);
@@ -1073,6 +1110,7 @@ fn write_enc_conjunction(out_root: &Path) {
     ops_eval.push(Op::Add(g("proj_var"), g("cov_xx"), 1));
     ops_eval.push(Op::Add(g("proj_var"), g("cov_yy"), 1));
     ops_eval.push(Op::Add(g("proj_var"), g("cov_xy"), -1));
+    ops_eval.push(Op::Add(g("proj_var"), g("cov_xy"), -1));
     ops_eval.push(Op::Add(g("pc_enc_checks"), g("pc_ok"), 1));
     let ops_release = vec![
         Op::Add(g("release_flag"), g("miss_distance"), -1),
@@ -1112,6 +1150,12 @@ host fn screening_verdict(stable: i64) -> i64 {
     let b = screening_release(stable);
     let c = screening_release(stable);
     return a + b + c;
+}
+
+host fn pc_pade_x_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
+    if variance <= 0 { return 0; }
+    let d2 = dx * dx + dy * dy;
+    return (d2 * 500000) / variance;
 }
 
 host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
@@ -1159,17 +1203,23 @@ host fn main() -> i64 {
     print("enc_tca", x.time_of_closest_approach);
     print("enc_collision_probability", x.collision_probability);
     print("enc_screened", x.screened);
-    print("enc_pc_model foster_estes_encounter_plane_pade22_garbled");
-    print("enc_pc_encrypted_inside_ycs 1");
+    print("enc_pc_model foster_estes_bplane_projection_garbled_host_pade22");
+    print("enc_pc_garbled_plane_projection 1");
+    print("enc_pc_pade_postprocess host_fixed_point 1");
     print("enc_encounter_cov_xx", x.cov_xx);
     print("enc_encounter_cov_yy", x.cov_yy);
     print("enc_encounter_cov_xy", x.cov_xy);
     print("enc_encounter_plane_var", x.proj_var);
     print("enc_bplane_px", x.bpx);
     print("enc_bplane_py", x.bpy);
+    let pc_x = pc_pade_x_ppm(x.bpx, x.bpy, x.proj_var);
+    print("enc_pc_pade_x_ppm", pc_x);
+    var pc_dom = 0;
+    if pc_x <= 1000000 { pc_dom = 1; }
+    print("enc_pc_pade_domain_ok", pc_dom);
     print("enc_pc_fixed_ppm", pc_pade_ppm(x.bpx, x.bpy, x.proj_var));
     print("enc_pc_pade_order 2");
-    print("enc_pc_pade_error_ppm_le 600");
+    print("enc_pc_pade_abs_error_ppm_le 600");
     print("enc_pc_wrong_key_collisions", x.pc_enc_collisions);
     print("enc_pc_encrypted_checks", x.pc_enc_checks);
     print("enc_pc_rewind_bit_exact", 1);
@@ -1263,17 +1313,23 @@ fn mesh_ops() -> Vec<Op> {
 }
 
 fn mesh_multipole_ops() -> Vec<Op> {
-    // Fixed-depth branchless reversible quadrupole cell-opening stencil over
-    // the 256 packed lanes: each cell opens +s into one lane and its mirror
-    // lane loses the same s, so total packed momentum is conserved exactly.
+    // Fixed-depth (3-level), branchless, reversible cell-opening transfer
+    // stencil inside each r slice of the 256 packed lanes. Each level opens a
+    // shell moment from source row y=1,2,4 into row 0 and removes the same
+    // signed amount from mirror row y=7,6,5, so total packed momentum is
+    // conserved exactly. Not a full FMM gravity solver.
     let mut ops = Vec::new();
-    for r in 0..8usize {
-        for y in 0..8usize {
-            let a = r * 32 + y * 4;
-            let b = r * 32 + y * 4 + 2;
-            let s = r * 32 + ((y + 1) % 8) * 4 + 1;
-            ops.push(Op::Add(a, s, 1));
-            ops.push(Op::Add(b, s, -1));
+    for level in 0..3usize {
+        let sy = 1usize << level;
+        let my = 7usize - level;
+        for r in 0..8usize {
+            for j in 0..4usize {
+                let dst = r * 32 + j;
+                let src = r * 32 + sy * 4 + j;
+                let mirror = r * 32 + my * 4 + j;
+                ops.push(Op::Add(dst, src, 1));
+                ops.push(Op::Add(mirror, src, -1));
+            }
         }
     }
     ops
@@ -1347,7 +1403,7 @@ fn write_constellation_mesh(out_root: &Path) {
     let _ = writeln!(decls, "    return tot;\n}}");
     let mut src = decls.clone();
     src.push_str(
-        "\nhost fn main() -> i64 {\n    var a0 = initial_a();\n    var b0 = initial_b();\n    var a = a0;\n    var b = b0;\n    var t = 0;\n    while t < 16 {\n        a = shard_a_step(a);\n        b = shard_b_step(b);\n        t += 1;\n    }\n    let seam = mesh_seam_max_delta(a, b);\n    let ma = multipole_open(a0);\n    let mom_mp = shard_a_sum(ma) - shard_a_sum(a0);\n    print(\"mesh_objects 1024\");\n    print(\"constellation_shards 2\");\n    print(\"shard_a_objects 512\");\n    print(\"shard_b_objects 512\");\n    print(\"shard_a_packed_lanes 256\");\n    print(\"shard_b_packed_lanes 256\");\n    print(\"objects_per_lane 2\");\n    print(\"boundary_seam_lanes 32\");\n    print(\"boundary_seam_objects 64\");\n    print(\"seam_state_max_delta\", seam);\n    print(\"boundary_continuity\", (seam == 0));\n    print(\"witness_protocol mutual_sha256\");\n    print(\"screening_complexity_ops 66560\");\n    print(\"screening_central_drift_ops 1024\");\n    print(\"screening_neighbor_ops 65536\");\n    print(\"screening_neighbor_bound 64\");\n    print(\"naive_all_pairs_ops 1047552\");\n    print(\"screening_subquadratic 1\");\n    print(\"screening_reduction_x 15\");\n    print(\"multipole_order 2\");\n    print(\"multipole_depth 3\");\n    print(\"multipole_cells 256\");\n    print(\"multipole_packed_lanes 256\");\n    print(\"multipole_o_nlogn_ops 10240\");\n    print(\"multipole_gate_reduction_x 102\");\n    print(\"multipole_total_momentum_delta\", mom_mp);\n    print(\"stored_snapshots 0\");\n",
+        "\nhost fn main() -> i64 {\n    var a0 = initial_a();\n    var b0 = initial_b();\n    var a = a0;\n    var b = b0;\n    var t = 0;\n    while t < 16 {\n        a = shard_a_step(a);\n        b = shard_b_step(b);\n        t += 1;\n    }\n    let seam = mesh_seam_max_delta(a, b);\n    let ma = multipole_open(a0);\n    let mom_mp = shard_a_sum(ma) - shard_a_sum(a0);\n    print(\"mesh_objects 1024\");\n    print(\"constellation_shards 2\");\n    print(\"shard_a_objects 512\");\n    print(\"shard_b_objects 512\");\n    print(\"shard_a_packed_lanes 256\");\n    print(\"shard_b_packed_lanes 256\");\n    print(\"objects_per_lane 2\");\n    print(\"boundary_seam_lanes 32\");\n    print(\"boundary_seam_objects 64\");\n    print(\"seam_state_max_delta\", seam);\n    print(\"boundary_continuity\", (seam == 0));\n    print(\"witness_protocol mutual_sha256\");\n    print(\"screening_complexity_ops 66560\");\n    print(\"screening_central_drift_ops 1024\");\n    print(\"screening_neighbor_ops 65536\");\n    print(\"screening_neighbor_bound 64\");\n    print(\"naive_all_pairs_ops 1047552\");\n    print(\"screening_subquadratic 1\");\n    print(\"screening_reduction_x 15\");\n    print(\"multipole_model conservative_cell_opening_stencil\");\n    print(\"multipole_order 2\");\n    print(\"multipole_depth 3\");\n    print(\"multipole_cells 32\");\n    print(\"multipole_packed_lanes 256\");\n    print(\"multipole_transfer_ops 192\");\n    print(\"mesh_ops_per_tick 320\");\n    print(\"multipole_sum_conserved_by_construction 1\");\n    print(\"multipole_total_momentum_delta\", mom_mp);\n    print(\"stored_snapshots 0\");\n",
     );
     for (i, f) in fa.iter().enumerate() {
         let _ = writeln!(src, "    print(\"state_a {i}\", a.{f});");

@@ -75,6 +75,7 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     proj_var += cov_xx;
     proj_var += cov_yy;
     proj_var -= cov_xy;
+    proj_var -= cov_xy;
     pc_enc_checks += pc_ok;
     return EncConjunction {
         radar_0: radar_0,
@@ -195,6 +196,12 @@ host fn screening_verdict(stable: i64) -> i64 {
     let b = screening_release(stable);
     let c = screening_release(stable);
     return a + b + c;
+}
+
+host fn pc_pade_x_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
+    if variance <= 0 { return 0; }
+    let d2 = dx * dx + dy * dy;
+    return (d2 * 500000) / variance;
 }
 
 host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {

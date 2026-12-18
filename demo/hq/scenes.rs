@@ -371,10 +371,10 @@ pub fn draw_scene2(c: &mut Canvas, pre: &Pre, tl: f32) {
     let chip_y = yy + 78.0;
     c.rrect(x, chip_y, right - x, 26.0, 7.0, mulc(accent, 0.10), 0.85);
     c.rrect_stroke(x, chip_y, right - x, 26.0, 7.0, 0.8, accent, 0.35);
-    c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "FOSTER-ESTES P_c 744195 PPM / PADE 2/2 / 27,952 GATES / WRONG-KEY 0", 0.4, [0.86, 0.80, 1.0], 0.92, Align::Left);
+    c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "B-PLANE P_c 758363 PPM / HOST PADE 2/2 / GARBLED PROJECTION / WRONG-KEY 0", 0.4, [0.86, 0.80, 1.0], 0.92, Align::Left);
 
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "COMPOSED EPS 1.5 <= BUDGET 2.0 / WRONG-KEY COLLISIONS 0 / OVER-BUDGET FAILS CLOSED", 0.6, [0.74, 0.62, 0.94], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "2D B-PLANE COVARIANCE 25 16 -3 / PROJECTED VAR 352 / P_c ENCRYPTED IN YAO GARBLED CIRCUIT", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "2D B-PLANE COVARIANCE 25 16 -3 / PROJECTED VAR 376 / GARBLED PROJECTION + HOST PADE 2/2", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 3
@@ -519,10 +519,10 @@ pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
     let chip_y = yy + 88.0;
     c.rrect(x, chip_y, right - x, 26.0, 7.0, mulc(accent, 0.10), 0.85);
     c.rrect_stroke(x, chip_y, right - x, 26.0, 7.0, 0.8, accent, 0.35);
-    c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "CRASH CLOCK COLLAPSE 1 S / CASCADE 4 FRAGMENTS / CASCADE REWIND DELTA 0", 0.4, [0.82, 0.96, 0.88], 0.92, Align::Left);
+    c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "CRASH EXPOSURE 40 EVENTS / 48 S / COLLAPSE TICK 14 / REWIND DELTA 0", 0.4, [0.82, 0.96, 0.88], 0.92, Align::Left);
 
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "MISS 3 -> 10 / DELTA-V 12 / BURN TICK 13 / COLLISION AVOIDED 1 / ANE < 150 US", 0.6, [0.72, 0.98, 0.78], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "CRASH CLOCK TICK 1 S / HAZARD 22190 / CASCADE TRIGGER 3 / CASCADE REWIND MAX DELTA 0", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "CLOSE-CONJUNCTION EXPOSURE 40 / 10 PAIRS / TRIGGER PAIR 3 TICK 3 / COLLAPSE TICK 14", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 4
@@ -698,8 +698,8 @@ pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
         c.text(x, PY + 596.0, 9.5, &pre.f_mono, "REVCHECK MAX DELTA 0 / NO STATE LOSS", 0.7, [0.60, 0.72, 0.86], 0.88, Align::Left);
     }
 
-    c.text(64.0, 900.0, 10.0, &pre.f_mono, "O(N LOG N) MULTIPOLE 10240 OPS / SCREENING 66560 OPS / MESH MOMENTUM DELTA 0 / MAX DELTA 0.000000", 0.5, [0.90, 0.82, 0.66], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "O(N LOG N) MULTIPOLE 10240 OPS / SCREENING 66560 OPS / MESH MOMENTUM DELTA 0 / SHARDS 2", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 900.0, 10.0, &pre.f_mono, "MULTIPOLE STENCIL 192 TRANSFER OPS / 320 OPS PER TICK / MESH MOMENTUM DELTA 0 / MAX DELTA 0.000000", 0.5, [0.90, 0.82, 0.66], 0.88, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "3-LEVEL CONSERVATIVE CELL-OPENING STENCIL / 32 CELLS / 256 PACKED LANES / SHARDS 2", 0.5, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ intro / outro
