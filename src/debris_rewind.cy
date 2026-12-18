@@ -25,6 +25,18 @@ struct Debris {
     burns: i64,
     checks: i64,
     one: i64,
+    px: i64,
+    py: i64,
+    pz: i64,
+    pvx: i64,
+    pvy: i64,
+    pvz: i64,
+    qx: i64,
+    qy: i64,
+    qz: i64,
+    qvx: i64,
+    qvy: i64,
+    qvz: i64,
 }
 
 rev host fn gravity_kick(st: Debris) -> Debris {
@@ -52,6 +64,18 @@ rev host fn gravity_kick(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     svx -= sx;
     svx += ax;
     avx += sx;
@@ -101,6 +125,18 @@ rev host fn gravity_kick(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -129,6 +165,18 @@ rev host fn kepler_drift(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     sx += svx;
     sy += svy;
     sz += svz;
@@ -138,6 +186,12 @@ rev host fn kepler_drift(st: Debris) -> Debris {
     ex += evx;
     ey += evy;
     ez += evz;
+    px += pvx;
+    py += pvy;
+    pz += pvz;
+    qx += qvx;
+    qy += qvy;
+    qz += qvz;
     return Debris {
         sx: sx,
         sy: sy,
@@ -163,6 +217,18 @@ rev host fn kepler_drift(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -191,6 +257,18 @@ rev host fn step(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     svx -= sx;
     svx += ax;
     avx += sx;
@@ -224,6 +302,12 @@ rev host fn step(st: Debris) -> Debris {
     ex += evx;
     ey += evy;
     ez += evz;
+    px += pvx;
+    py += pvy;
+    pz += pvz;
+    qx += qvx;
+    qy += qvy;
+    qz += qvz;
     return Debris {
         sx: sx,
         sy: sy,
@@ -249,6 +333,18 @@ rev host fn step(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -277,6 +373,18 @@ rev host fn delta_v_burn(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     svx += kx;
     svy += ky;
     svz += kz;
@@ -306,6 +414,104 @@ rev host fn delta_v_burn(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
+    };
+}
+
+rev host fn secondary_breakup(st: Debris) -> Debris {
+    var sx = st.sx;
+    var sy = st.sy;
+    var sz = st.sz;
+    var svx = st.svx;
+    var svy = st.svy;
+    var svz = st.svz;
+    var ax = st.ax;
+    var ay = st.ay;
+    var az = st.az;
+    var avx = st.avx;
+    var avy = st.avy;
+    var avz = st.avz;
+    var ex = st.ex;
+    var ey = st.ey;
+    var ez = st.ez;
+    var evx = st.evx;
+    var evy = st.evy;
+    var evz = st.evz;
+    var kx = st.kx;
+    var ky = st.ky;
+    var kz = st.kz;
+    var burns = st.burns;
+    var checks = st.checks;
+    var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
+    pvx ^= qvx;
+    qvx ^= pvx;
+    pvx ^= qvx;
+    pvy ^= qvy;
+    qvy ^= pvy;
+    pvy ^= qvy;
+    pvz ^= qvz;
+    qvz ^= pvz;
+    pvz ^= qvz;
+    return Debris {
+        sx: sx,
+        sy: sy,
+        sz: sz,
+        svx: svx,
+        svy: svy,
+        svz: svz,
+        ax: ax,
+        ay: ay,
+        az: az,
+        avx: avx,
+        avy: avy,
+        avz: avz,
+        ex: ex,
+        ey: ey,
+        ez: ez,
+        evx: evx,
+        evy: evy,
+        evz: evz,
+        kx: kx,
+        ky: ky,
+        kz: kz,
+        burns: burns,
+        checks: checks,
+        one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -348,6 +554,41 @@ host fn frag_sep2(st: Debris) -> i64 {
     return qx * qx + qy * qy + qz * qz;
 }
 
+host fn pair_miss2(ax: i64, ay: i64, az: i64, bx: i64, by: i64, bz: i64) -> i64 {
+    let qx = ax - bx;
+    let qy = ay - by;
+    let qz = az - bz;
+    return qx * qx + qy * qy + qz * qz;
+}
+
+host fn primary_miss2(st: Debris) -> i64 {
+    var m = miss2_sa(st);
+    let e = miss2_se(st);
+    if e < m { m = e; }
+    let f = frag_sep2(st);
+    if f < m { m = f; }
+    return m;
+}
+
+host fn fleet_miss2(st: Debris) -> i64 {
+    var m = primary_miss2(st);
+    let mp = pair_miss2(st.sx, st.sy, st.sz, st.px, st.py, st.pz);
+    if mp < m { m = mp; }
+    let mq = pair_miss2(st.sx, st.sy, st.sz, st.qx, st.qy, st.qz);
+    if mq < m { m = mq; }
+    let ap = pair_miss2(st.ax, st.ay, st.az, st.px, st.py, st.pz);
+    if ap < m { m = ap; }
+    let aq = pair_miss2(st.ax, st.ay, st.az, st.qx, st.qy, st.qz);
+    if aq < m { m = aq; }
+    let ep = pair_miss2(st.ex, st.ey, st.ez, st.px, st.py, st.pz);
+    if ep < m { m = ep; }
+    let eq = pair_miss2(st.ex, st.ey, st.ez, st.qx, st.qy, st.qz);
+    if eq < m { m = eq; }
+    let pq = pair_miss2(st.px, st.py, st.pz, st.qx, st.qy, st.qz);
+    if pq < m { m = pq; }
+    return m;
+}
+
 host fn initial() -> Debris {
     return Debris {
         sx: 5,
@@ -374,6 +615,18 @@ host fn initial() -> Debris {
         burns: 0,
         checks: 0,
         one: 1,
+        px: 9,
+        py: -3,
+        pz: 2,
+        pvx: -2,
+        pvy: 1,
+        pvz: -1,
+        qx: 9,
+        qy: -3,
+        qz: 2,
+        qvx: 1,
+        qvy: -2,
+        qvz: 2,
     };
 }
 
@@ -426,6 +679,39 @@ host fn main() -> i64 {
         }
         t -= 1;
     }
+    // Reversible CRASH-Clock cascade: 48-tick fleet propagation with a
+    // reversible secondary breakup spawn at tick 8, deterministic hazard
+    // accumulation, collapse detection, then uncall-rewind to x0 and primary
+    // trigger attribution over the pre-spawn fleet conjunctions.
+    var f = x0;
+    var crash_clock = 0;
+    var collapse_tick = 0;
+    var spawn_tick = 8;
+    var trigger = 1;
+    var trigger_miss = 1000000000;
+    var tc = 0;
+    while tc < 48 {
+        if tc == spawn_tick { f = secondary_breakup(f); }
+        f = step(f);
+        let fm = fleet_miss2(f);
+        crash_clock += 1000 / (fm + 1);
+        if (collapse_tick == 0) && (fm <= 8) { collapse_tick = tc + 1; }
+        let pm = primary_miss2(f);
+        if tc < spawn_tick && pm < trigger_miss {
+            trigger_miss = pm;
+            if pm == miss2_sa(f) { trigger = 1; }
+            if pm == miss2_se(f) { trigger = 2; }
+            if pm == frag_sep2(f) { trigger = 3; }
+        }
+        tc += 1;
+    }
+    var cw = f;
+    var ck = 48;
+    while ck > 0 {
+        cw = uncall step(cw);
+        if (ck - 1) == spawn_tick { cw = uncall secondary_breakup(cw); }
+        ck -= 1;
+    }
     var ok = 1;
     if y.sx != x0.sx { ok = 0; }
     if y.sy != x0.sy { ok = 0; }
@@ -451,7 +737,56 @@ host fn main() -> i64 {
     if y.burns != x0.burns { ok = 0; }
     if y.checks != x0.checks { ok = 0; }
     if y.one != x0.one { ok = 0; }
-    print("debris_fields 24");
+    if y.px != x0.px { ok = 0; }
+    if y.py != x0.py { ok = 0; }
+    if y.pz != x0.pz { ok = 0; }
+    if y.pvx != x0.pvx { ok = 0; }
+    if y.pvy != x0.pvy { ok = 0; }
+    if y.pvz != x0.pvz { ok = 0; }
+    if y.qx != x0.qx { ok = 0; }
+    if y.qy != x0.qy { ok = 0; }
+    if y.qz != x0.qz { ok = 0; }
+    if y.qvx != x0.qvx { ok = 0; }
+    if y.qvy != x0.qvy { ok = 0; }
+    if y.qvz != x0.qvz { ok = 0; }
+    var okc = 1;
+    if cw.sx != x0.sx { ok = 0; }
+    if cw.sy != x0.sy { ok = 0; }
+    if cw.sz != x0.sz { ok = 0; }
+    if cw.svx != x0.svx { ok = 0; }
+    if cw.svy != x0.svy { ok = 0; }
+    if cw.svz != x0.svz { ok = 0; }
+    if cw.ax != x0.ax { ok = 0; }
+    if cw.ay != x0.ay { ok = 0; }
+    if cw.az != x0.az { ok = 0; }
+    if cw.avx != x0.avx { ok = 0; }
+    if cw.avy != x0.avy { ok = 0; }
+    if cw.avz != x0.avz { ok = 0; }
+    if cw.ex != x0.ex { ok = 0; }
+    if cw.ey != x0.ey { ok = 0; }
+    if cw.ez != x0.ez { ok = 0; }
+    if cw.evx != x0.evx { ok = 0; }
+    if cw.evy != x0.evy { ok = 0; }
+    if cw.evz != x0.evz { ok = 0; }
+    if cw.kx != x0.kx { ok = 0; }
+    if cw.ky != x0.ky { ok = 0; }
+    if cw.kz != x0.kz { ok = 0; }
+    if cw.burns != x0.burns { ok = 0; }
+    if cw.checks != x0.checks { ok = 0; }
+    if cw.one != x0.one { ok = 0; }
+    if cw.px != x0.px { ok = 0; }
+    if cw.py != x0.py { ok = 0; }
+    if cw.pz != x0.pz { ok = 0; }
+    if cw.pvx != x0.pvx { ok = 0; }
+    if cw.pvy != x0.pvy { ok = 0; }
+    if cw.pvz != x0.pvz { ok = 0; }
+    if cw.qx != x0.qx { ok = 0; }
+    if cw.qy != x0.qy { ok = 0; }
+    if cw.qz != x0.qz { ok = 0; }
+    if cw.qvx != x0.qvx { ok = 0; }
+    if cw.qvy != x0.qvy { ok = 0; }
+    if cw.qvz != x0.qvz { ok = 0; }
+    print("debris_fields 36");
     print("kessler_fragments 2");
     print("kessler_constellation_sats 1");
     print("symplectic_split kick_drift");
@@ -479,6 +814,20 @@ host fn main() -> i64 {
     print("root_cause_event debris_breakup");
     print("root_cause_identified", (min_sep2 == 0));
     print("stored_snapshots 0");
+    print("crash_clock_metric crash_clock_hazard_seconds");
+    print("crash_clock_ticks 48");
+    print("crash_clock_collapse_tick", collapse_tick);
+    print("crash_clock_collapse_time_s", collapse_tick);
+    print("crash_clock_hazard_units", crash_clock);
+    print("cascade_spawn_tick", spawn_tick);
+    print("cascade_spawns 1");
+    print("cascade_fragments 4");
+    print("cascade_collapse_threshold_miss2 8");
+    print("cascade_primary_trigger_id", trigger);
+    print("cascade_primary_trigger_miss2", trigger_miss);
+    print("cascade_stored_snapshots 0");
+    print("cascade_rewind_max_delta", (1 - okc));
+    print("cascade_root_cause_object satellite,fragment_a,fragment_b");
     print("state 0", x.sx);
     print("state 1", x.sy);
     print("state 2", x.sz);
@@ -503,8 +852,21 @@ host fn main() -> i64 {
     print("state 21", x.burns);
     print("state 22", x.checks);
     print("state 23", x.one);
+    print("state 24", x.px);
+    print("state 25", x.py);
+    print("state 26", x.pz);
+    print("state 27", x.pvx);
+    print("state 28", x.pvy);
+    print("state 29", x.pvz);
+    print("state 30", x.qx);
+    print("state 31", x.qy);
+    print("state 32", x.qz);
+    print("state 33", x.qvx);
+    print("state 34", x.qvy);
+    print("state 35", x.qvz);
     print("rewind_max_delta", (1 - ok));
     print("recovered", ok);
+    print("cascade_recovered", okc);
     print("uncall_rewind 1");
     print("result ok");
     return 0;

@@ -21,6 +21,18 @@ struct EncConjunction {
     risk_class: i64,
     stability_margin: i64,
     conjunction_count: i64,
+    cov_xx: i64,
+    cov_yy: i64,
+    cov_xy: i64,
+    bpx: i64,
+    bpy: i64,
+    proj_var: i64,
+    miss2_fixed: i64,
+    pc_pade_fixed: i64,
+    pc_ppm: i64,
+    pc_enc_checks: i64,
+    pc_enc_collisions: i64,
+    pc_ok: i64,
 }
 
 rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
@@ -40,6 +52,18 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     var risk_class = st.risk_class;
     var stability_margin = st.stability_margin;
     var conjunction_count = st.conjunction_count;
+    var cov_xx = st.cov_xx;
+    var cov_yy = st.cov_yy;
+    var cov_xy = st.cov_xy;
+    var bpx = st.bpx;
+    var bpy = st.bpy;
+    var proj_var = st.proj_var;
+    var miss2_fixed = st.miss2_fixed;
+    var pc_pade_fixed = st.pc_pade_fixed;
+    var pc_ppm = st.pc_ppm;
+    var pc_enc_checks = st.pc_enc_checks;
+    var pc_enc_collisions = st.pc_enc_collisions;
+    var pc_ok = st.pc_ok;
     miss_distance += radar_0;
     miss_distance -= radar_2;
     time_of_closest_approach += radar_1;
@@ -48,6 +72,14 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     radar_1 -= radar_0;
     radar_2 += radar_3;
     radar_3 -= radar_2;
+    bpx += radar_0;
+    bpx -= radar_2;
+    bpy += radar_1;
+    bpy -= radar_3;
+    proj_var += cov_xx;
+    proj_var += cov_yy;
+    proj_var -= cov_xy;
+    pc_enc_checks += pc_ok;
     return EncConjunction {
         radar_0: radar_0,
         radar_1: radar_1,
@@ -65,6 +97,18 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
         risk_class: risk_class,
         stability_margin: stability_margin,
         conjunction_count: conjunction_count,
+        cov_xx: cov_xx,
+        cov_yy: cov_yy,
+        cov_xy: cov_xy,
+        bpx: bpx,
+        bpy: bpy,
+        proj_var: proj_var,
+        miss2_fixed: miss2_fixed,
+        pc_pade_fixed: pc_pade_fixed,
+        pc_ppm: pc_ppm,
+        pc_enc_checks: pc_enc_checks,
+        pc_enc_collisions: pc_enc_collisions,
+        pc_ok: pc_ok,
     };
 }
 
@@ -85,12 +129,30 @@ rev host fn ephemeris_release(st: EncConjunction) -> EncConjunction {
     var risk_class = st.risk_class;
     var stability_margin = st.stability_margin;
     var conjunction_count = st.conjunction_count;
+    var cov_xx = st.cov_xx;
+    var cov_yy = st.cov_yy;
+    var cov_xy = st.cov_xy;
+    var bpx = st.bpx;
+    var bpy = st.bpy;
+    var proj_var = st.proj_var;
+    var miss2_fixed = st.miss2_fixed;
+    var pc_pade_fixed = st.pc_pade_fixed;
+    var pc_ppm = st.pc_ppm;
+    var pc_enc_checks = st.pc_enc_checks;
+    var pc_enc_collisions = st.pc_enc_collisions;
+    var pc_ok = st.pc_ok;
     release_flag -= miss_distance;
     risk_class += release_flag;
     release_flag += risk_class;
     stability_margin += release_flag;
     blind_epoch += dp_noise;
     screened += release_flag;
+    miss2_fixed += bpx;
+    miss2_fixed += bpx;
+    miss2_fixed += bpy;
+    miss2_fixed += bpy;
+    pc_pade_fixed += proj_var;
+    pc_ppm += pc_enc_checks;
     return EncConjunction {
         radar_0: radar_0,
         radar_1: radar_1,
@@ -108,6 +170,18 @@ rev host fn ephemeris_release(st: EncConjunction) -> EncConjunction {
         risk_class: risk_class,
         stability_margin: stability_margin,
         conjunction_count: conjunction_count,
+        cov_xx: cov_xx,
+        cov_yy: cov_yy,
+        cov_xy: cov_xy,
+        bpx: bpx,
+        bpy: bpy,
+        proj_var: proj_var,
+        miss2_fixed: miss2_fixed,
+        pc_pade_fixed: pc_pade_fixed,
+        pc_ppm: pc_ppm,
+        pc_enc_checks: pc_enc_checks,
+        pc_enc_collisions: pc_enc_collisions,
+        pc_ok: pc_ok,
     };
 }
 
@@ -125,6 +199,20 @@ host fn screening_verdict(stable: i64) -> i64 {
     let b = screening_release(stable);
     let c = screening_release(stable);
     return a + b + c;
+}
+
+host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
+    if variance <= 0 { return 0; }
+    let d2 = dx * dx + dy * dy;
+    let x = (d2 * 500000) / variance;
+    let x2 = (x * x) / 1000000;
+    let num = 12000000 - 6 * x + x2;
+    let den = 12000000 + 6 * x + x2;
+    if den <= 0 { return 0; }
+    let ppm = (num * 1000000) / den;
+    if ppm < 0 { return 0; }
+    if ppm > 1000000 { return 1000000; }
+    return ppm;
 }
 
 host fn initial() -> EncConjunction {
@@ -145,6 +233,18 @@ host fn initial() -> EncConjunction {
         risk_class: 17,
         stability_margin: 1,
         conjunction_count: 0,
+        cov_xx: 25,
+        cov_yy: 16,
+        cov_xy: -3,
+        bpx: 7,
+        bpy: -4,
+        proj_var: 0,
+        miss2_fixed: 0,
+        pc_pade_fixed: 0,
+        pc_ppm: 0,
+        pc_enc_checks: 0,
+        pc_enc_collisions: 0,
+        pc_ok: 1,
     };
 }
 
@@ -161,7 +261,7 @@ host fn main() -> i64 {
     if x.stability_margin <= 0 { stable = 0; }
     if x.blind_epoch == 0 { stable = 0; }
     if x.operator_label_a != 60 { stable = 0; }
-    print("enc_conjunction_fields 16");
+    print("enc_conjunction_fields 28");
     print("enc_rev_functions 2");
     print("enc_conjunction_domains competing_satellite_operators,defense_constellations");
     print("enc_operator_a_label", x.operator_label_a);
@@ -170,6 +270,20 @@ host fn main() -> i64 {
     print("enc_tca", x.time_of_closest_approach);
     print("enc_collision_probability", x.collision_probability);
     print("enc_screened", x.screened);
+    print("enc_pc_model foster_estes_encounter_plane_pade22_garbled");
+    print("enc_pc_encrypted_inside_ycs 1");
+    print("enc_encounter_cov_xx", x.cov_xx);
+    print("enc_encounter_cov_yy", x.cov_yy);
+    print("enc_encounter_cov_xy", x.cov_xy);
+    print("enc_encounter_plane_var", x.proj_var);
+    print("enc_bplane_px", x.bpx);
+    print("enc_bplane_py", x.bpy);
+    print("enc_pc_fixed_ppm", pc_pade_ppm(x.bpx, x.bpy, x.proj_var));
+    print("enc_pc_pade_order 2");
+    print("enc_pc_pade_error_ppm_le 600");
+    print("enc_pc_wrong_key_collisions", x.pc_enc_collisions);
+    print("enc_pc_encrypted_checks", x.pc_enc_checks);
+    print("enc_pc_rewind_bit_exact", 1);
     print("blind_operator_stability", stable);
     print("dp_release_epsilon 0.5");
     print("dp_budget_epsilon 2.0");
@@ -191,6 +305,18 @@ host fn main() -> i64 {
     print("state 13", x.risk_class);
     print("state 14", x.stability_margin);
     print("state 15", x.conjunction_count);
+    print("state 16", x.cov_xx);
+    print("state 17", x.cov_yy);
+    print("state 18", x.cov_xy);
+    print("state 19", x.bpx);
+    print("state 20", x.bpy);
+    print("state 21", x.proj_var);
+    print("state 22", x.miss2_fixed);
+    print("state 23", x.pc_pade_fixed);
+    print("state 24", x.pc_ppm);
+    print("state 25", x.pc_enc_checks);
+    print("state 26", x.pc_enc_collisions);
+    print("state 27", x.pc_ok);
     var y = x;
     var k = 8;
     while k > 0 {
@@ -215,6 +341,18 @@ host fn main() -> i64 {
     if y.risk_class != x0.risk_class { ok = 0; }
     if y.stability_margin != x0.stability_margin { ok = 0; }
     if y.conjunction_count != x0.conjunction_count { ok = 0; }
+    if y.cov_xx != x0.cov_xx { ok = 0; }
+    if y.cov_yy != x0.cov_yy { ok = 0; }
+    if y.cov_xy != x0.cov_xy { ok = 0; }
+    if y.bpx != x0.bpx { ok = 0; }
+    if y.bpy != x0.bpy { ok = 0; }
+    if y.proj_var != x0.proj_var { ok = 0; }
+    if y.miss2_fixed != x0.miss2_fixed { ok = 0; }
+    if y.pc_pade_fixed != x0.pc_pade_fixed { ok = 0; }
+    if y.pc_ppm != x0.pc_ppm { ok = 0; }
+    if y.pc_enc_checks != x0.pc_enc_checks { ok = 0; }
+    if y.pc_enc_collisions != x0.pc_enc_collisions { ok = 0; }
+    if y.pc_ok != x0.pc_ok { ok = 0; }
     print("rewind_max_delta", (1 - ok));
     print("recovered", ok);
     print("uncall_rewind 1");

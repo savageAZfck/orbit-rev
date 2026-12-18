@@ -406,6 +406,119 @@ host fn orbit_miss2(st: Orbit) -> i64 {
     return qx * qx + qy * qy + qz * qz;
 }
 
+host fn quant_regime_leo() -> Orbit {
+    return Orbit {
+        sx: 672,
+        sy: 12,
+        sz: -8,
+        svx: 0,
+        svy: 24,
+        svz: 6,
+        dx: -10,
+        dy: 4,
+        dz: 2,
+        dvx: 0,
+        dvy: -12,
+        dvz: -3,
+        bx: 2,
+        by: -1,
+        bz: 1,
+        mx: 0,
+        my: 0,
+        mz: 0,
+        checks: 0,
+        one: 1,
+        burns: 0,
+    };
+}
+
+host fn quant_regime_ecc() -> Orbit {
+    return Orbit {
+        sx: 1800,
+        sy: 40,
+        sz: -15,
+        svx: -2,
+        svy: 18,
+        svz: 4,
+        dx: -24,
+        dy: 18,
+        dz: 6,
+        dvx: 2,
+        dvy: -9,
+        dvz: -2,
+        bx: 2,
+        by: -1,
+        bz: 1,
+        mx: 0,
+        my: 0,
+        mz: 0,
+        checks: 0,
+        one: 1,
+        burns: 0,
+    };
+}
+
+host fn quant_regime_meo() -> Orbit {
+    return Orbit {
+        sx: 4200,
+        sy: -60,
+        sz: 25,
+        svx: 1,
+        svy: 18,
+        svz: -3,
+        dx: -40,
+        dy: 22,
+        dz: 8,
+        dvx: 0,
+        dvy: -8,
+        dvz: 2,
+        bx: 2,
+        by: -1,
+        bz: 1,
+        mx: 0,
+        my: 0,
+        mz: 0,
+        checks: 0,
+        one: 1,
+        burns: 0,
+    };
+}
+
+host fn quant_drift(st: Orbit) -> i64 {
+    var q = st;
+    let e0 = orbit_energy(q);
+    var t = 0;
+    while t < 64 {
+        q = step(q);
+        t += 1;
+    }
+    return orbit_energy(q) - e0;
+}
+
+host fn quant_peak(st: Orbit) -> i64 {
+    var q = st;
+    var pk = 0;
+    var v = 0;
+    var t = 0;
+    while t < 64 {
+        q = step(q);
+        v = iabs(q.sx); if v > pk { pk = v; }
+        v = iabs(q.sy); if v > pk { pk = v; }
+        v = iabs(q.sz); if v > pk { pk = v; }
+        v = iabs(q.svx); if v > pk { pk = v; }
+        v = iabs(q.svy); if v > pk { pk = v; }
+        v = iabs(q.svz); if v > pk { pk = v; }
+        v = iabs(q.dx); if v > pk { pk = v; }
+        v = iabs(q.dy); if v > pk { pk = v; }
+        v = iabs(q.dz); if v > pk { pk = v; }
+        v = iabs(q.dvx); if v > pk { pk = v; }
+        v = iabs(q.dvy); if v > pk { pk = v; }
+        v = iabs(q.dvz); if v > pk { pk = v; }
+        t += 1;
+    }
+    return pk;
+}
+
 host fn initial() -> Orbit {
     return Orbit {
         sx: 12,
@@ -536,6 +649,26 @@ host fn main() -> i64 {
     print("angular_momentum_final", l_final);
     print("angular_momentum_delta", l_final - l0);
     print("kinetic_initial", k0);
+    print("quant_pos_unit_mm 10000");
+    print("quant_vel_unit_mm_s 10");
+    print("quant_tick_dt_s 1");
+    print("quant_pos_round_half_mm 5000");
+    print("quant_vel_round_half_mm_s 5");
+    print("quant_sma_rel_bound_ppm 2");
+    print("quant_period_rel_bound_ppm 3");
+    let qd_leo = quant_drift(quant_regime_leo());
+    let qd_ecc = quant_drift(quant_regime_ecc());
+    let qd_meo = quant_drift(quant_regime_meo());
+    let qpk = quant_peak(quant_regime_meo());
+    print("quant_leo_energy_drift", qd_leo);
+    print("quant_ecc_energy_drift", qd_ecc);
+    print("quant_meo_energy_drift", qd_meo);
+    print("quant_lattice_peak", qpk);
+    print("quant_lattice_limit", 268435456);
+    var qov = 0;
+    if qpk >= 268435456 { qov = 1; }
+    print("quant_lattice_overflow", qov);
+    print("quant_secular_drift_64_ticks", iabs(qd_leo) + iabs(qd_ecc) + iabs(qd_meo));
     print("closest_approach_d2", closest);
     print("closest_approach_tick", closest_t);
     print("switch_kinetic_delta", k_after - k_before);

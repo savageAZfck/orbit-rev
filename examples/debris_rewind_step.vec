@@ -23,3 +23,15 @@ st.kz -2
 st.burns 0
 st.checks 0
 st.one 1
+st.px 9
+st.py -3
+st.pz 2
+st.pvx -2
+st.pvy 1
+st.pvz -1
+st.qx 9
+st.qy -3
+st.qz 2
+st.qvx 1
+st.qvy -2
+st.qvz 2

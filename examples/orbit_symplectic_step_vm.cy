@@ -406,6 +406,119 @@ host fn orbit_miss2(st: Orbit) -> i64 {
     return qx * qx + qy * qy + qz * qz;
 }
 
+host fn quant_regime_leo() -> Orbit {
+    return Orbit {
+        sx: 672,
+        sy: 12,
+        sz: -8,
+        svx: 0,
+        svy: 24,
+        svz: 6,
+        dx: -10,
+        dy: 4,
+        dz: 2,
+        dvx: 0,
+        dvy: -12,
+        dvz: -3,
+        bx: 2,
+        by: -1,
+        bz: 1,
+        mx: 0,
+        my: 0,
+        mz: 0,
+        checks: 0,
+        one: 1,
+        burns: 0,
+    };
+}
+
+host fn quant_regime_ecc() -> Orbit {
+    return Orbit {
+        sx: 1800,
+        sy: 40,
+        sz: -15,
+        svx: -2,
+        svy: 18,
+        svz: 4,
+        dx: -24,
+        dy: 18,
+        dz: 6,
+        dvx: 2,
+        dvy: -9,
+        dvz: -2,
+        bx: 2,
+        by: -1,
+        bz: 1,
+        mx: 0,
+        my: 0,
+        mz: 0,
+        checks: 0,
+        one: 1,
+        burns: 0,
+    };
+}
+
+host fn quant_regime_meo() -> Orbit {
+    return Orbit {
+        sx: 4200,
+        sy: -60,
+        sz: 25,
+        svx: 1,
+        svy: 18,
+        svz: -3,
+        dx: -40,
+        dy: 22,
+        dz: 8,
+        dvx: 0,
+        dvy: -8,
+        dvz: 2,
+        bx: 2,
+        by: -1,
+        bz: 1,
+        mx: 0,
+        my: 0,
+        mz: 0,
+        checks: 0,
+        one: 1,
+        burns: 0,
+    };
+}
+
+host fn quant_drift(st: Orbit) -> i64 {
+    var q = st;
+    let e0 = orbit_energy(q);
+    var t = 0;
+    while t < 64 {
+        q = step(q);
+        t += 1;
+    }
+    return orbit_energy(q) - e0;
+}
+
+host fn quant_peak(st: Orbit) -> i64 {
+    var q = st;
+    var pk = 0;
+    var v = 0;
+    var t = 0;
+    while t < 64 {
+        q = step(q);
+        v = iabs(q.sx); if v > pk { pk = v; }
+        v = iabs(q.sy); if v > pk { pk = v; }
+        v = iabs(q.sz); if v > pk { pk = v; }
+        v = iabs(q.svx); if v > pk { pk = v; }
+        v = iabs(q.svy); if v > pk { pk = v; }
+        v = iabs(q.svz); if v > pk { pk = v; }
+        v = iabs(q.dx); if v > pk { pk = v; }
+        v = iabs(q.dy); if v > pk { pk = v; }
+        v = iabs(q.dz); if v > pk { pk = v; }
+        v = iabs(q.dvx); if v > pk { pk = v; }
+        v = iabs(q.dvy); if v > pk { pk = v; }
+        v = iabs(q.dvz); if v > pk { pk = v; }
+        t += 1;
+    }
+    return pk;
+}
+
 host fn initial() -> Orbit {
     return Orbit {
         sx: 12,

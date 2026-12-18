@@ -17,6 +17,18 @@ struct EncConjunction {
     risk_class: i64,
     stability_margin: i64,
     conjunction_count: i64,
+    cov_xx: i64,
+    cov_yy: i64,
+    cov_xy: i64,
+    bpx: i64,
+    bpy: i64,
+    proj_var: i64,
+    miss2_fixed: i64,
+    pc_pade_fixed: i64,
+    pc_ppm: i64,
+    pc_enc_checks: i64,
+    pc_enc_collisions: i64,
+    pc_ok: i64,
 }
 
 rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
@@ -36,6 +48,18 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     var risk_class = st.risk_class;
     var stability_margin = st.stability_margin;
     var conjunction_count = st.conjunction_count;
+    var cov_xx = st.cov_xx;
+    var cov_yy = st.cov_yy;
+    var cov_xy = st.cov_xy;
+    var bpx = st.bpx;
+    var bpy = st.bpy;
+    var proj_var = st.proj_var;
+    var miss2_fixed = st.miss2_fixed;
+    var pc_pade_fixed = st.pc_pade_fixed;
+    var pc_ppm = st.pc_ppm;
+    var pc_enc_checks = st.pc_enc_checks;
+    var pc_enc_collisions = st.pc_enc_collisions;
+    var pc_ok = st.pc_ok;
     miss_distance += radar_0;
     miss_distance -= radar_2;
     time_of_closest_approach += radar_1;
@@ -44,6 +68,14 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
     radar_1 -= radar_0;
     radar_2 += radar_3;
     radar_3 -= radar_2;
+    bpx += radar_0;
+    bpx -= radar_2;
+    bpy += radar_1;
+    bpy -= radar_3;
+    proj_var += cov_xx;
+    proj_var += cov_yy;
+    proj_var -= cov_xy;
+    pc_enc_checks += pc_ok;
     return EncConjunction {
         radar_0: radar_0,
         radar_1: radar_1,
@@ -61,6 +93,18 @@ rev host fn conjunction_eval(st: EncConjunction) -> EncConjunction {
         risk_class: risk_class,
         stability_margin: stability_margin,
         conjunction_count: conjunction_count,
+        cov_xx: cov_xx,
+        cov_yy: cov_yy,
+        cov_xy: cov_xy,
+        bpx: bpx,
+        bpy: bpy,
+        proj_var: proj_var,
+        miss2_fixed: miss2_fixed,
+        pc_pade_fixed: pc_pade_fixed,
+        pc_ppm: pc_ppm,
+        pc_enc_checks: pc_enc_checks,
+        pc_enc_collisions: pc_enc_collisions,
+        pc_ok: pc_ok,
     };
 }
 
@@ -81,12 +125,30 @@ rev host fn ephemeris_release(st: EncConjunction) -> EncConjunction {
     var risk_class = st.risk_class;
     var stability_margin = st.stability_margin;
     var conjunction_count = st.conjunction_count;
+    var cov_xx = st.cov_xx;
+    var cov_yy = st.cov_yy;
+    var cov_xy = st.cov_xy;
+    var bpx = st.bpx;
+    var bpy = st.bpy;
+    var proj_var = st.proj_var;
+    var miss2_fixed = st.miss2_fixed;
+    var pc_pade_fixed = st.pc_pade_fixed;
+    var pc_ppm = st.pc_ppm;
+    var pc_enc_checks = st.pc_enc_checks;
+    var pc_enc_collisions = st.pc_enc_collisions;
+    var pc_ok = st.pc_ok;
     release_flag -= miss_distance;
     risk_class += release_flag;
     release_flag += risk_class;
     stability_margin += release_flag;
     blind_epoch += dp_noise;
     screened += release_flag;
+    miss2_fixed += bpx;
+    miss2_fixed += bpx;
+    miss2_fixed += bpy;
+    miss2_fixed += bpy;
+    pc_pade_fixed += proj_var;
+    pc_ppm += pc_enc_checks;
     return EncConjunction {
         radar_0: radar_0,
         radar_1: radar_1,
@@ -104,6 +166,18 @@ rev host fn ephemeris_release(st: EncConjunction) -> EncConjunction {
         risk_class: risk_class,
         stability_margin: stability_margin,
         conjunction_count: conjunction_count,
+        cov_xx: cov_xx,
+        cov_yy: cov_yy,
+        cov_xy: cov_xy,
+        bpx: bpx,
+        bpy: bpy,
+        proj_var: proj_var,
+        miss2_fixed: miss2_fixed,
+        pc_pade_fixed: pc_pade_fixed,
+        pc_ppm: pc_ppm,
+        pc_enc_checks: pc_enc_checks,
+        pc_enc_collisions: pc_enc_collisions,
+        pc_ok: pc_ok,
     };
 }
 
@@ -121,6 +195,20 @@ host fn screening_verdict(stable: i64) -> i64 {
     let b = screening_release(stable);
     let c = screening_release(stable);
     return a + b + c;
+}
+
+host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
+    if variance <= 0 { return 0; }
+    let d2 = dx * dx + dy * dy;
+    let x = (d2 * 500000) / variance;
+    let x2 = (x * x) / 1000000;
+    let num = 12000000 - 6 * x + x2;
+    let den = 12000000 + 6 * x + x2;
+    if den <= 0 { return 0; }
+    let ppm = (num * 1000000) / den;
+    if ppm < 0 { return 0; }
+    if ppm > 1000000 { return 1000000; }
+    return ppm;
 }
 
 host fn initial() -> EncConjunction {
@@ -141,6 +229,18 @@ host fn initial() -> EncConjunction {
         risk_class: 17,
         stability_margin: 1,
         conjunction_count: 0,
+        cov_xx: 25,
+        cov_yy: 16,
+        cov_xy: -3,
+        bpx: 7,
+        bpy: -4,
+        proj_var: 0,
+        miss2_fixed: 0,
+        pc_pade_fixed: 0,
+        pc_ppm: 0,
+        pc_enc_checks: 0,
+        pc_enc_collisions: 0,
+        pc_ok: 1,
     };
 }
 
@@ -162,6 +262,18 @@ host fn main() -> i64 {
         risk_class: 17,
         stability_margin: 1,
         conjunction_count: 0,
+        cov_xx: 25,
+        cov_yy: 16,
+        cov_xy: -3,
+        bpx: 7,
+        bpy: -4,
+        proj_var: 0,
+        miss2_fixed: 0,
+        pc_pade_fixed: 0,
+        pc_ppm: 0,
+        pc_enc_checks: 0,
+        pc_enc_collisions: 0,
+        pc_ok: 1,
     };
     var r = conjunction_eval(s);
     print("out 0 ret.radar_0", r.radar_0);
@@ -180,5 +292,17 @@ host fn main() -> i64 {
     print("out 0 ret.risk_class", r.risk_class);
     print("out 0 ret.stability_margin", r.stability_margin);
     print("out 0 ret.conjunction_count", r.conjunction_count);
+    print("out 0 ret.cov_xx", r.cov_xx);
+    print("out 0 ret.cov_yy", r.cov_yy);
+    print("out 0 ret.cov_xy", r.cov_xy);
+    print("out 0 ret.bpx", r.bpx);
+    print("out 0 ret.bpy", r.bpy);
+    print("out 0 ret.proj_var", r.proj_var);
+    print("out 0 ret.miss2_fixed", r.miss2_fixed);
+    print("out 0 ret.pc_pade_fixed", r.pc_pade_fixed);
+    print("out 0 ret.pc_ppm", r.pc_ppm);
+    print("out 0 ret.pc_enc_checks", r.pc_enc_checks);
+    print("out 0 ret.pc_enc_collisions", r.pc_enc_collisions);
+    print("out 0 ret.pc_ok", r.pc_ok);
     return 0;
 }

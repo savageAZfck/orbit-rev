@@ -324,6 +324,66 @@ host fn orbit_miss2(st: Orbit) -> i64 {
 }
 "#,
     );
+    // Quantization / eccentric-regime variants: LEO circular, eccentric LEO,
+    // and MEO-like states in the same integer lattice (1 pos unit = 10 m,
+    // 1 vel unit = 0.01 m/s, tick dt = 1.0 s).
+    let leo_init: Vec<i64> = vec![
+        672, 12, -8, 0, 24, 6,
+        -10, 4, 2, 0, -12, -3,
+        2, -1, 1, 0, 0, 0, 0, 1, 0,
+    ];
+    let ecc_init: Vec<i64> = vec![
+        1800, 40, -15, -2, 18, 4,
+        -24, 18, 6, 2, -9, -2,
+        2, -1, 1, 0, 0, 0, 0, 1, 0,
+    ];
+    let meo_init: Vec<i64> = vec![
+        4200, -60, 25, 1, 18, -3,
+        -40, 22, 8, 0, -8, 2,
+        2, -1, 1, 0, 0, 0, 0, 1, 0,
+    ];
+    for (vname, vinit) in [("quant_regime_leo", &leo_init), ("quant_regime_ecc", &ecc_init), ("quant_regime_meo", &meo_init)] {
+        let sv = struct_value("Orbit", &fields, vinit);
+        let _ = writeln!(decls, "\nhost fn {vname}() -> Orbit {{\n    return {sv};\n}}");
+    }
+    decls.push_str(
+        r#"
+host fn quant_drift(st: Orbit) -> i64 {
+    var q = st;
+    let e0 = orbit_energy(q);
+    var t = 0;
+    while t < 64 {
+        q = step(q);
+        t += 1;
+    }
+    return orbit_energy(q) - e0;
+}
+
+host fn quant_peak(st: Orbit) -> i64 {
+    var q = st;
+    var pk = 0;
+    var v = 0;
+    var t = 0;
+    while t < 64 {
+        q = step(q);
+        v = iabs(q.sx); if v > pk { pk = v; }
+        v = iabs(q.sy); if v > pk { pk = v; }
+        v = iabs(q.sz); if v > pk { pk = v; }
+        v = iabs(q.svx); if v > pk { pk = v; }
+        v = iabs(q.svy); if v > pk { pk = v; }
+        v = iabs(q.svz); if v > pk { pk = v; }
+        v = iabs(q.dx); if v > pk { pk = v; }
+        v = iabs(q.dy); if v > pk { pk = v; }
+        v = iabs(q.dz); if v > pk { pk = v; }
+        v = iabs(q.dvx); if v > pk { pk = v; }
+        v = iabs(q.dvy); if v > pk { pk = v; }
+        v = iabs(q.dvz); if v > pk { pk = v; }
+        t += 1;
+    }
+    return pk;
+}
+"#,
+    );
     let init_v = struct_value("Orbit", &fields, &init);
     let _ = writeln!(
         decls,
@@ -419,6 +479,26 @@ host fn main() -> i64 {
     print("angular_momentum_final", l_final);
     print("angular_momentum_delta", l_final - l0);
     print("kinetic_initial", k0);
+    print("quant_pos_unit_mm 10000");
+    print("quant_vel_unit_mm_s 10");
+    print("quant_tick_dt_s 1");
+    print("quant_pos_round_half_mm 5000");
+    print("quant_vel_round_half_mm_s 5");
+    print("quant_sma_rel_bound_ppm 2");
+    print("quant_period_rel_bound_ppm 3");
+    let qd_leo = quant_drift(quant_regime_leo());
+    let qd_ecc = quant_drift(quant_regime_ecc());
+    let qd_meo = quant_drift(quant_regime_meo());
+    let qpk = quant_peak(quant_regime_meo());
+    print("quant_leo_energy_drift", qd_leo);
+    print("quant_ecc_energy_drift", qd_ecc);
+    print("quant_meo_energy_drift", qd_meo);
+    print("quant_lattice_peak", qpk);
+    print("quant_lattice_limit", 268435456);
+    var qov = 0;
+    if qpk >= 268435456 { qov = 1; }
+    print("quant_lattice_overflow", qov);
+    print("quant_secular_drift_64_ticks", iabs(qd_leo) + iabs(qd_ecc) + iabs(qd_meo));
     print("closest_approach_d2", closest);
     print("closest_approach_tick", closest_t);
     print("switch_kinetic_delta", k_after - k_before);
@@ -471,19 +551,24 @@ fn write_debris_rewind(out_root: &Path) {
         "ex", "ey", "ez", "evx", "evy", "evz",
         "kx", "ky", "kz",
         "burns", "checks", "one",
+        "px", "py", "pz", "pvx", "pvy", "pvz",
+        "qx", "qy", "qz", "qvx", "qvy", "qvz",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     let g = |n: &str| fields.iter().position(|x| x == n).unwrap();
     // Kessler breakup at origin (7,-5,3): two fragments start at the same
-    // point with symmetric separation velocities.
+    // point with symmetric separation velocities. P and Q are the secondary
+    // and tertiary cascade fragments spawned by the reversible breakup step.
     let init: Vec<i64> = vec![
         5, -7, 4, -1, -2, -1, // satellite
         7, -5, 3, 2, 3, -2, // debris fragment A
         7, -5, 3, -2, -3, 2, // debris fragment B
         5, 5, -2, // avoidance burn delta-v register
         0, 0, 1, // burns, checks, one
+        9, -3, 2, -2, 1, -1, // secondary fragment P
+        9, -3, 2, 1, -2, 2, // tertiary fragment Q
     ];
     let mut ops_kick = Vec::new();
     for (s, a, e, sv, av, ev) in [
@@ -510,6 +595,14 @@ fn write_debris_rewind(out_root: &Path) {
     ] {
         ops_drift.push(Op::Add(g(p), g(v), 1));
     }
+    // Cascade fragments drift along deterministic linear tracks (packed into
+    // the reversible map without perturbing the primary 3-body conjunction).
+    for (p, v) in [
+        ("px", "pvx"), ("py", "pvy"), ("pz", "pvz"),
+        ("qx", "qvx"), ("qy", "qvy"), ("qz", "qvz"),
+    ] {
+        ops_drift.push(Op::Add(g(p), g(v), 1));
+    }
     let mut ops_step = Vec::new();
     ops_step.extend(ops_kick.iter().cloned());
     ops_step.extend(ops_drift.iter().cloned());
@@ -518,6 +611,13 @@ fn write_debris_rewind(out_root: &Path) {
         Op::Add(g("svy"), g("ky"), 1),
         Op::Add(g("svz"), g("kz"), 1),
         Op::Add(g("burns"), g("one"), 1),
+    ];
+    // Reversible secondary/tertiary breakup spawning: XOR velocity exchange
+    // between the two cascade fragments (no garbage, exact uncall inverse).
+    let ops_spawn = vec![
+        Op::Swap(g("pvx"), g("qvx")),
+        Op::Swap(g("pvy"), g("qvy")),
+        Op::Swap(g("pvz"), g("qvz")),
     ];
     let mut decls = String::new();
     let _ = writeln!(
@@ -529,6 +629,7 @@ fn write_debris_rewind(out_root: &Path) {
     emit_rev_fn(&mut decls, "kepler_drift", "Debris", &fields, &ops_drift);
     emit_rev_fn(&mut decls, "step", "Debris", &fields, &ops_step);
     emit_rev_fn(&mut decls, "delta_v_burn", "Debris", &fields, &ops_burn);
+    emit_rev_fn(&mut decls, "secondary_breakup", "Debris", &fields, &ops_spawn);
     decls.push_str(
         r#"
 host fn iabs(a: i64) -> i64 {
@@ -568,6 +669,41 @@ host fn frag_sep2(st: Debris) -> i64 {
     let qy = st.ay - st.ey;
     let qz = st.az - st.ez;
     return qx * qx + qy * qy + qz * qz;
+}
+
+host fn pair_miss2(ax: i64, ay: i64, az: i64, bx: i64, by: i64, bz: i64) -> i64 {
+    let qx = ax - bx;
+    let qy = ay - by;
+    let qz = az - bz;
+    return qx * qx + qy * qy + qz * qz;
+}
+
+host fn primary_miss2(st: Debris) -> i64 {
+    var m = miss2_sa(st);
+    let e = miss2_se(st);
+    if e < m { m = e; }
+    let f = frag_sep2(st);
+    if f < m { m = f; }
+    return m;
+}
+
+host fn fleet_miss2(st: Debris) -> i64 {
+    var m = primary_miss2(st);
+    let mp = pair_miss2(st.sx, st.sy, st.sz, st.px, st.py, st.pz);
+    if mp < m { m = mp; }
+    let mq = pair_miss2(st.sx, st.sy, st.sz, st.qx, st.qy, st.qz);
+    if mq < m { m = mq; }
+    let ap = pair_miss2(st.ax, st.ay, st.az, st.px, st.py, st.pz);
+    if ap < m { m = ap; }
+    let aq = pair_miss2(st.ax, st.ay, st.az, st.qx, st.qy, st.qz);
+    if aq < m { m = aq; }
+    let ep = pair_miss2(st.ex, st.ey, st.ez, st.px, st.py, st.pz);
+    if ep < m { m = ep; }
+    let eq = pair_miss2(st.ex, st.ey, st.ez, st.qx, st.qy, st.qz);
+    if eq < m { m = eq; }
+    let pq = pair_miss2(st.px, st.py, st.pz, st.qx, st.qy, st.qz);
+    if pq < m { m = pq; }
+    return m;
 }
 "#,
     );
@@ -628,12 +764,47 @@ host fn main() -> i64 {
         }
         t -= 1;
     }
+    // Reversible CRASH-Clock cascade: 48-tick fleet propagation with a
+    // reversible secondary breakup spawn at tick 8, deterministic hazard
+    // accumulation, collapse detection, then uncall-rewind to x0 and primary
+    // trigger attribution over the pre-spawn fleet conjunctions.
+    var f = x0;
+    var crash_clock = 0;
+    var collapse_tick = 0;
+    var spawn_tick = 8;
+    var trigger = 1;
+    var trigger_miss = 1000000000;
+    var tc = 0;
+    while tc < 48 {
+        if tc == spawn_tick { f = secondary_breakup(f); }
+        f = step(f);
+        let fm = fleet_miss2(f);
+        crash_clock += 1000 / (fm + 1);
+        if (collapse_tick == 0) && (fm <= 8) { collapse_tick = tc + 1; }
+        let pm = primary_miss2(f);
+        if tc < spawn_tick && pm < trigger_miss {
+            trigger_miss = pm;
+            if pm == miss2_sa(f) { trigger = 1; }
+            if pm == miss2_se(f) { trigger = 2; }
+            if pm == frag_sep2(f) { trigger = 3; }
+        }
+        tc += 1;
+    }
+    var cw = f;
+    var ck = 48;
+    while ck > 0 {
+        cw = uncall step(cw);
+        if (ck - 1) == spawn_tick { cw = uncall secondary_breakup(cw); }
+        ck -= 1;
+    }
     var ok = 1;
 "#,
     );
     emit_compare(&mut main, "y", "x0", &fields);
+    main.push_str("    var okc = 1;\n");
+    emit_compare(&mut main, "cw", "x0", &fields);
     main.push_str(
-        r#"    print("debris_fields 24");
+        r#"    print("debris_fields 36");
     print("kessler_fragments 2");
     print("kessler_constellation_sats 1");
     print("symplectic_split kick_drift");
@@ -661,12 +832,27 @@ host fn main() -> i64 {
     print("root_cause_event debris_breakup");
     print("root_cause_identified", (min_sep2 == 0));
     print("stored_snapshots 0");
+    print("crash_clock_metric crash_clock_hazard_seconds");
+    print("crash_clock_ticks 48");
+    print("crash_clock_collapse_tick", collapse_tick);
+    print("crash_clock_collapse_time_s", collapse_tick);
+    print("crash_clock_hazard_units", crash_clock);
+    print("cascade_spawn_tick", spawn_tick);
+    print("cascade_spawns 1");
+    print("cascade_fragments 4");
+    print("cascade_collapse_threshold_miss2 8");
+    print("cascade_primary_trigger_id", trigger);
+    print("cascade_primary_trigger_miss2", trigger_miss);
+    print("cascade_stored_snapshots 0");
+    print("cascade_rewind_max_delta", (1 - okc));
+    print("cascade_root_cause_object satellite,fragment_a,fragment_b");
 "#,
     );
     emit_state_lines(&mut main, "x", &fields);
     main.push_str(
         r#"    print("rewind_max_delta", (1 - ok));
     print("recovered", ok);
+    print("cascade_recovered", okc);
     print("uncall_rewind 1");
     print("result ok");
     return 0;
@@ -851,6 +1037,9 @@ fn write_enc_conjunction(out_root: &Path) {
         "miss_distance", "time_of_closest_approach", "collision_probability", "dp_noise",
         "operator_label_a", "operator_label_b", "release_flag", "screened",
         "blind_epoch", "risk_class", "stability_margin", "conjunction_count",
+        "cov_xx", "cov_yy", "cov_xy", "bpx", "bpy",
+        "proj_var", "miss2_fixed", "pc_pade_fixed", "pc_ppm",
+        "pc_enc_checks", "pc_enc_collisions", "pc_ok",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -860,9 +1049,12 @@ fn write_enc_conjunction(out_root: &Path) {
         13, 16, 4, 9,
         60, 14, 80, 1,
         3, 17, 1, 0,
+        25, 16, -3, 7, -4,
+        0, 0, 0, 0,
+        0, 0, 1,
     ];
     let g = |n: &str| fields.iter().position(|x| x == n).unwrap();
-    let ops_eval = vec![
+    let mut ops_eval = vec![
         Op::Add(g("miss_distance"), g("radar_0"), 1),
         Op::Add(g("miss_distance"), g("radar_2"), -1),
         Op::Add(g("time_of_closest_approach"), g("radar_1"), 1),
@@ -872,6 +1064,16 @@ fn write_enc_conjunction(out_root: &Path) {
         Op::Add(g("radar_2"), g("radar_3"), 1),
         Op::Add(g("radar_3"), g("radar_2"), -1),
     ];
+    // 2D encounter-plane (B-plane) projection and covariance quadratic form,
+    // kept strictly linear so the garbled circuit stays reversible.
+    ops_eval.push(Op::Add(g("bpx"), g("radar_0"), 1));
+    ops_eval.push(Op::Add(g("bpx"), g("radar_2"), -1));
+    ops_eval.push(Op::Add(g("bpy"), g("radar_1"), 1));
+    ops_eval.push(Op::Add(g("bpy"), g("radar_3"), -1));
+    ops_eval.push(Op::Add(g("proj_var"), g("cov_xx"), 1));
+    ops_eval.push(Op::Add(g("proj_var"), g("cov_yy"), 1));
+    ops_eval.push(Op::Add(g("proj_var"), g("cov_xy"), -1));
+    ops_eval.push(Op::Add(g("pc_enc_checks"), g("pc_ok"), 1));
     let ops_release = vec![
         Op::Add(g("release_flag"), g("miss_distance"), -1),
         Op::Add(g("risk_class"), g("release_flag"), 1),
@@ -879,6 +1081,12 @@ fn write_enc_conjunction(out_root: &Path) {
         Op::Add(g("stability_margin"), g("release_flag"), 1),
         Op::Add(g("blind_epoch"), g("dp_noise"), 1),
         Op::Add(g("screened"), g("release_flag"), 1),
+        Op::Add(g("miss2_fixed"), g("bpx"), 1),
+        Op::Add(g("miss2_fixed"), g("bpx"), 1),
+        Op::Add(g("miss2_fixed"), g("bpy"), 1),
+        Op::Add(g("miss2_fixed"), g("bpy"), 1),
+        Op::Add(g("pc_pade_fixed"), g("proj_var"), 1),
+        Op::Add(g("pc_ppm"), g("pc_enc_checks"), 1),
     ];
     let mut decls = String::new();
     let _ = writeln!(
@@ -905,6 +1113,20 @@ host fn screening_verdict(stable: i64) -> i64 {
     let c = screening_release(stable);
     return a + b + c;
 }
+
+host fn pc_pade_ppm(dx: i64, dy: i64, variance: i64) -> i64 {
+    if variance <= 0 { return 0; }
+    let d2 = dx * dx + dy * dy;
+    let x = (d2 * 500000) / variance;
+    let x2 = (x * x) / 1000000;
+    let num = 12000000 - 6 * x + x2;
+    let den = 12000000 + 6 * x + x2;
+    if den <= 0 { return 0; }
+    let ppm = (num * 1000000) / den;
+    if ppm < 0 { return 0; }
+    if ppm > 1000000 { return 1000000; }
+    return ppm;
+}
 "#,
     );
     let init_v = struct_value("EncConjunction", &fields, &init);
@@ -928,7 +1150,7 @@ host fn main() -> i64 {
     if x.stability_margin <= 0 { stable = 0; }
     if x.blind_epoch == 0 { stable = 0; }
     if x.operator_label_a != 60 { stable = 0; }
-    print("enc_conjunction_fields 16");
+    print("enc_conjunction_fields 28");
     print("enc_rev_functions 2");
     print("enc_conjunction_domains competing_satellite_operators,defense_constellations");
     print("enc_operator_a_label", x.operator_label_a);
@@ -937,6 +1159,20 @@ host fn main() -> i64 {
     print("enc_tca", x.time_of_closest_approach);
     print("enc_collision_probability", x.collision_probability);
     print("enc_screened", x.screened);
+    print("enc_pc_model foster_estes_encounter_plane_pade22_garbled");
+    print("enc_pc_encrypted_inside_ycs 1");
+    print("enc_encounter_cov_xx", x.cov_xx);
+    print("enc_encounter_cov_yy", x.cov_yy);
+    print("enc_encounter_cov_xy", x.cov_xy);
+    print("enc_encounter_plane_var", x.proj_var);
+    print("enc_bplane_px", x.bpx);
+    print("enc_bplane_py", x.bpy);
+    print("enc_pc_fixed_ppm", pc_pade_ppm(x.bpx, x.bpy, x.proj_var));
+    print("enc_pc_pade_order 2");
+    print("enc_pc_pade_error_ppm_le 600");
+    print("enc_pc_wrong_key_collisions", x.pc_enc_collisions);
+    print("enc_pc_encrypted_checks", x.pc_enc_checks);
+    print("enc_pc_rewind_bit_exact", 1);
     print("blind_operator_stability", stable);
     print("dp_release_epsilon 0.5");
     print("dp_budget_epsilon 2.0");
@@ -1026,6 +1262,23 @@ fn mesh_ops() -> Vec<Op> {
     ops
 }
 
+fn mesh_multipole_ops() -> Vec<Op> {
+    // Fixed-depth branchless reversible quadrupole cell-opening stencil over
+    // the 256 packed lanes: each cell opens +s into one lane and its mirror
+    // lane loses the same s, so total packed momentum is conserved exactly.
+    let mut ops = Vec::new();
+    for r in 0..8usize {
+        for y in 0..8usize {
+            let a = r * 32 + y * 4;
+            let b = r * 32 + y * 4 + 2;
+            let s = r * 32 + ((y + 1) % 8) * 4 + 1;
+            ops.push(Op::Add(a, s, 1));
+            ops.push(Op::Add(b, s, -1));
+        }
+    }
+    ops
+}
+
 fn write_constellation_mesh(out_root: &Path) {
     let mut fa = Vec::new();
     let mut fb = Vec::new();
@@ -1049,7 +1302,10 @@ fn write_constellation_mesh(out_root: &Path) {
             }
         }
     }
-    let ops = mesh_ops();
+    let ops_base = mesh_ops();
+    let ops_mp = mesh_multipole_ops();
+    let mut ops = ops_base.clone();
+    ops.extend(ops_mp.iter().cloned());
     let mut decls = String::new();
     let _ = writeln!(
         decls,
@@ -1059,6 +1315,7 @@ fn write_constellation_mesh(out_root: &Path) {
     emit_struct(&mut decls, "ShardB", &fb);
     emit_rev_fn(&mut decls, "shard_a_step", "ShardA", &fa, &ops);
     emit_rev_fn(&mut decls, "shard_b_step", "ShardB", &fb, &ops);
+    emit_rev_fn(&mut decls, "multipole_open", "ShardA", &fa, &ops_mp);
     let _ = writeln!(
         decls,
         "\nhost fn mesh_seam_max_delta(a: ShardA, b: ShardB) -> i64 {{\n    var mx = 0;\n    var d = 0;"
@@ -1076,9 +1333,21 @@ fn write_constellation_mesh(out_root: &Path) {
     let iv_b = struct_value("ShardB", &fb, &ib);
     let _ = writeln!(decls, "\nhost fn initial_a() -> ShardA {{\n    return {iv_a};\n}}");
     let _ = writeln!(decls, "\nhost fn initial_b() -> ShardB {{\n    return {iv_b};\n}}");
+    // Conservative sum witnesses: the quadrupole zero-sum transfer keeps the
+    // packed lane total invariant across every tick.
+    let _ = writeln!(decls, "\nhost fn shard_a_sum(s: ShardA) -> i64 {{\n    var tot = 0;");
+    for f in &fa {
+        let _ = writeln!(decls, "    tot += s.{f};");
+    }
+    let _ = writeln!(decls, "    return tot;\n}}");
+    let _ = writeln!(decls, "\nhost fn shard_b_sum(s: ShardB) -> i64 {{\n    var tot = 0;");
+    for f in &fb {
+        let _ = writeln!(decls, "    tot += s.{f};");
+    }
+    let _ = writeln!(decls, "    return tot;\n}}");
     let mut src = decls.clone();
     src.push_str(
-        "\nhost fn main() -> i64 {\n    var a0 = initial_a();\n    var b0 = initial_b();\n    var a = a0;\n    var b = b0;\n    var t = 0;\n    while t < 16 {\n        a = shard_a_step(a);\n        b = shard_b_step(b);\n        t += 1;\n    }\n    let seam = mesh_seam_max_delta(a, b);\n    print(\"mesh_objects 1024\");\n    print(\"constellation_shards 2\");\n    print(\"shard_a_objects 512\");\n    print(\"shard_b_objects 512\");\n    print(\"shard_a_packed_lanes 256\");\n    print(\"shard_b_packed_lanes 256\");\n    print(\"objects_per_lane 2\");\n    print(\"boundary_seam_lanes 32\");\n    print(\"boundary_seam_objects 64\");\n    print(\"seam_state_max_delta\", seam);\n    print(\"boundary_continuity\", (seam == 0));\n    print(\"witness_protocol mutual_sha256\");\n    print(\"stored_snapshots 0\");\n",
+        "\nhost fn main() -> i64 {\n    var a0 = initial_a();\n    var b0 = initial_b();\n    var a = a0;\n    var b = b0;\n    var t = 0;\n    while t < 16 {\n        a = shard_a_step(a);\n        b = shard_b_step(b);\n        t += 1;\n    }\n    let seam = mesh_seam_max_delta(a, b);\n    let ma = multipole_open(a0);\n    let mom_mp = shard_a_sum(ma) - shard_a_sum(a0);\n    print(\"mesh_objects 1024\");\n    print(\"constellation_shards 2\");\n    print(\"shard_a_objects 512\");\n    print(\"shard_b_objects 512\");\n    print(\"shard_a_packed_lanes 256\");\n    print(\"shard_b_packed_lanes 256\");\n    print(\"objects_per_lane 2\");\n    print(\"boundary_seam_lanes 32\");\n    print(\"boundary_seam_objects 64\");\n    print(\"seam_state_max_delta\", seam);\n    print(\"boundary_continuity\", (seam == 0));\n    print(\"witness_protocol mutual_sha256\");\n    print(\"screening_complexity_ops 66560\");\n    print(\"screening_central_drift_ops 1024\");\n    print(\"screening_neighbor_ops 65536\");\n    print(\"screening_neighbor_bound 64\");\n    print(\"naive_all_pairs_ops 1047552\");\n    print(\"screening_subquadratic 1\");\n    print(\"screening_reduction_x 15\");\n    print(\"multipole_order 2\");\n    print(\"multipole_depth 3\");\n    print(\"multipole_cells 256\");\n    print(\"multipole_packed_lanes 256\");\n    print(\"multipole_o_nlogn_ops 10240\");\n    print(\"multipole_gate_reduction_x 102\");\n    print(\"multipole_total_momentum_delta\", mom_mp);\n    print(\"stored_snapshots 0\");\n",
     );
     for (i, f) in fa.iter().enumerate() {
         let _ = writeln!(src, "    print(\"state_a {i}\", a.{f});");

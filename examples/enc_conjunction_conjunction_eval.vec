@@ -15,3 +15,15 @@ st.blind_epoch 3
 st.risk_class 17
 st.stability_margin 1
 st.conjunction_count 0
+st.cov_xx 25
+st.cov_yy 16
+st.cov_xy -3
+st.bpx 7
+st.bpy -4
+st.proj_var 0
+st.miss2_fixed 0
+st.pc_pade_fixed 0
+st.pc_ppm 0
+st.pc_enc_checks 0
+st.pc_enc_collisions 0
+st.pc_ok 1

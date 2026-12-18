@@ -25,6 +25,18 @@ struct Debris {
     burns: i64,
     checks: i64,
     one: i64,
+    px: i64,
+    py: i64,
+    pz: i64,
+    pvx: i64,
+    pvy: i64,
+    pvz: i64,
+    qx: i64,
+    qy: i64,
+    qz: i64,
+    qvx: i64,
+    qvy: i64,
+    qvz: i64,
 }
 
 rev host fn gravity_kick(st: Debris) -> Debris {
@@ -52,6 +64,18 @@ rev host fn gravity_kick(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     svx -= sx;
     svx += ax;
     avx += sx;
@@ -101,6 +125,18 @@ rev host fn gravity_kick(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -129,6 +165,18 @@ rev host fn kepler_drift(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     sx += svx;
     sy += svy;
     sz += svz;
@@ -138,6 +186,12 @@ rev host fn kepler_drift(st: Debris) -> Debris {
     ex += evx;
     ey += evy;
     ez += evz;
+    px += pvx;
+    py += pvy;
+    pz += pvz;
+    qx += qvx;
+    qy += qvy;
+    qz += qvz;
     return Debris {
         sx: sx,
         sy: sy,
@@ -163,6 +217,18 @@ rev host fn kepler_drift(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -191,6 +257,18 @@ rev host fn step(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     svx -= sx;
     svx += ax;
     avx += sx;
@@ -224,6 +302,12 @@ rev host fn step(st: Debris) -> Debris {
     ex += evx;
     ey += evy;
     ez += evz;
+    px += pvx;
+    py += pvy;
+    pz += pvz;
+    qx += qvx;
+    qy += qvy;
+    qz += qvz;
     return Debris {
         sx: sx,
         sy: sy,
@@ -249,6 +333,18 @@ rev host fn step(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -277,6 +373,18 @@ rev host fn delta_v_burn(st: Debris) -> Debris {
     var burns = st.burns;
     var checks = st.checks;
     var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
     svx += kx;
     svy += ky;
     svz += kz;
@@ -306,6 +414,104 @@ rev host fn delta_v_burn(st: Debris) -> Debris {
         burns: burns,
         checks: checks,
         one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
+    };
+}
+
+rev host fn secondary_breakup(st: Debris) -> Debris {
+    var sx = st.sx;
+    var sy = st.sy;
+    var sz = st.sz;
+    var svx = st.svx;
+    var svy = st.svy;
+    var svz = st.svz;
+    var ax = st.ax;
+    var ay = st.ay;
+    var az = st.az;
+    var avx = st.avx;
+    var avy = st.avy;
+    var avz = st.avz;
+    var ex = st.ex;
+    var ey = st.ey;
+    var ez = st.ez;
+    var evx = st.evx;
+    var evy = st.evy;
+    var evz = st.evz;
+    var kx = st.kx;
+    var ky = st.ky;
+    var kz = st.kz;
+    var burns = st.burns;
+    var checks = st.checks;
+    var one = st.one;
+    var px = st.px;
+    var py = st.py;
+    var pz = st.pz;
+    var pvx = st.pvx;
+    var pvy = st.pvy;
+    var pvz = st.pvz;
+    var qx = st.qx;
+    var qy = st.qy;
+    var qz = st.qz;
+    var qvx = st.qvx;
+    var qvy = st.qvy;
+    var qvz = st.qvz;
+    pvx ^= qvx;
+    qvx ^= pvx;
+    pvx ^= qvx;
+    pvy ^= qvy;
+    qvy ^= pvy;
+    pvy ^= qvy;
+    pvz ^= qvz;
+    qvz ^= pvz;
+    pvz ^= qvz;
+    return Debris {
+        sx: sx,
+        sy: sy,
+        sz: sz,
+        svx: svx,
+        svy: svy,
+        svz: svz,
+        ax: ax,
+        ay: ay,
+        az: az,
+        avx: avx,
+        avy: avy,
+        avz: avz,
+        ex: ex,
+        ey: ey,
+        ez: ez,
+        evx: evx,
+        evy: evy,
+        evz: evz,
+        kx: kx,
+        ky: ky,
+        kz: kz,
+        burns: burns,
+        checks: checks,
+        one: one,
+        px: px,
+        py: py,
+        pz: pz,
+        pvx: pvx,
+        pvy: pvy,
+        pvz: pvz,
+        qx: qx,
+        qy: qy,
+        qz: qz,
+        qvx: qvx,
+        qvy: qvy,
+        qvz: qvz,
     };
 }
 
@@ -348,6 +554,41 @@ host fn frag_sep2(st: Debris) -> i64 {
     return qx * qx + qy * qy + qz * qz;
 }
 
+host fn pair_miss2(ax: i64, ay: i64, az: i64, bx: i64, by: i64, bz: i64) -> i64 {
+    let qx = ax - bx;
+    let qy = ay - by;
+    let qz = az - bz;
+    return qx * qx + qy * qy + qz * qz;
+}
+
+host fn primary_miss2(st: Debris) -> i64 {
+    var m = miss2_sa(st);
+    let e = miss2_se(st);
+    if e < m { m = e; }
+    let f = frag_sep2(st);
+    if f < m { m = f; }
+    return m;
+}
+
+host fn fleet_miss2(st: Debris) -> i64 {
+    var m = primary_miss2(st);
+    let mp = pair_miss2(st.sx, st.sy, st.sz, st.px, st.py, st.pz);
+    if mp < m { m = mp; }
+    let mq = pair_miss2(st.sx, st.sy, st.sz, st.qx, st.qy, st.qz);
+    if mq < m { m = mq; }
+    let ap = pair_miss2(st.ax, st.ay, st.az, st.px, st.py, st.pz);
+    if ap < m { m = ap; }
+    let aq = pair_miss2(st.ax, st.ay, st.az, st.qx, st.qy, st.qz);
+    if aq < m { m = aq; }
+    let ep = pair_miss2(st.ex, st.ey, st.ez, st.px, st.py, st.pz);
+    if ep < m { m = ep; }
+    let eq = pair_miss2(st.ex, st.ey, st.ez, st.qx, st.qy, st.qz);
+    if eq < m { m = eq; }
+    let pq = pair_miss2(st.px, st.py, st.pz, st.qx, st.qy, st.qz);
+    if pq < m { m = pq; }
+    return m;
+}
+
 host fn initial() -> Debris {
     return Debris {
         sx: 5,
@@ -374,6 +615,18 @@ host fn initial() -> Debris {
         burns: 0,
         checks: 0,
         one: 1,
+        px: 9,
+        py: -3,
+        pz: 2,
+        pvx: -2,
+        pvy: 1,
+        pvz: -1,
+        qx: 9,
+        qy: -3,
+        qz: 2,
+        qvx: 1,
+        qvy: -2,
+        qvz: 2,
     };
 }
 
@@ -403,6 +656,18 @@ host fn main() -> i64 {
         burns: 0,
         checks: 0,
         one: 1,
+        px: 9,
+        py: -3,
+        pz: 2,
+        pvx: -2,
+        pvy: 1,
+        pvz: -1,
+        qx: 9,
+        qy: -3,
+        qz: 2,
+        qvx: 1,
+        qvy: -2,
+        qvz: 2,
     };
     var r = step(s);
     print("out 0 ret.sx", r.sx);
@@ -429,5 +694,17 @@ host fn main() -> i64 {
     print("out 0 ret.burns", r.burns);
     print("out 0 ret.checks", r.checks);
     print("out 0 ret.one", r.one);
+    print("out 0 ret.px", r.px);
+    print("out 0 ret.py", r.py);
+    print("out 0 ret.pz", r.pz);
+    print("out 0 ret.pvx", r.pvx);
+    print("out 0 ret.pvy", r.pvy);
+    print("out 0 ret.pvz", r.pvz);
+    print("out 0 ret.qx", r.qx);
+    print("out 0 ret.qy", r.qy);
+    print("out 0 ret.qz", r.qz);
+    print("out 0 ret.qvx", r.qvx);
+    print("out 0 ret.qvy", r.qvy);
+    print("out 0 ret.qvz", r.qvz);
     return 0;
 }
