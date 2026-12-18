@@ -1,0 +1,17 @@
+vector 0
+st.radar_0 12
+st.radar_1 -5
+st.radar_2 7
+st.radar_3 -3
+st.miss_distance 13
+st.time_of_closest_approach 16
+st.collision_probability 4
+st.dp_noise 9
+st.operator_label_a 60
+st.operator_label_b 14
+st.release_flag 80
+st.screened 1
+st.blind_epoch 3
+st.risk_class 17
+st.stability_margin 1
+st.conjunction_count 0

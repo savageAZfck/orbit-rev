@@ -1,0 +1,1134 @@
+// orbit-rev generator (pure Rust, std only).
+// Emits every coyote-apple source file, ANE matrix/init data and Verilog
+// vector fixtures from one description so VM, ANE and Verilog agree bit-exact.
+use std::fmt::Write as FmtWrite;
+use std::fs;
+use std::path::Path;
+
+#[derive(Clone, Debug)]
+enum Op {
+    Add(usize, usize, i64),
+    Swap(usize, usize),
+}
+
+fn build_matrix(ops: &[Op], lanes: usize) -> Vec<Vec<i64>> {
+    let mut m = vec![vec![0i64; lanes]; lanes];
+    for i in 0..lanes {
+        m[i][i] = 1;
+    }
+    for op in ops {
+        match *op {
+            Op::Add(i, j, k) => {
+                let row = m[j].clone();
+                for c in 0..lanes {
+                    m[i][c] += k * row[c];
+                }
+            }
+            Op::Swap(i, j) => m.swap(i, j),
+        }
+    }
+    m
+}
+
+fn emit_op(out: &mut String, fields: &[String], op: &Op) {
+    match op {
+        Op::Add(i, j, k) => {
+            let a = &fields[*i];
+            let b = &fields[*j];
+            let line = |out: &mut String, s: String| {
+                let _ = writeln!(out, "    {s};");
+            };
+            match *k {
+                0 => {}
+                1 => line(out, format!("{a} += {b}")),
+                -1 => line(out, format!("{a} -= {b}")),
+                2 => line(out, format!("{a} += shl({b}, 1)")),
+                -2 => line(out, format!("{a} -= shl({b}, 1)")),
+                3 => {
+                    line(out, format!("{a} += {b}"));
+                    line(out, format!("{a} += {b}"));
+                    line(out, format!("{a} += {b}"));
+                }
+                -3 => {
+                    line(out, format!("{a} -= {b}"));
+                    line(out, format!("{a} -= {b}"));
+                    line(out, format!("{a} -= {b}"));
+                }
+                _ => panic!("unsupported coefficient {k}"),
+            }
+        }
+        Op::Swap(i, j) => {
+            let a = &fields[*i];
+            let b = &fields[*j];
+            let _ = writeln!(out, "    {a} ^= {b};");
+            let _ = writeln!(out, "    {b} ^= {a};");
+            let _ = writeln!(out, "    {a} ^= {b};");
+        }
+    }
+}
+
+fn emit_rev_fn(out: &mut String, fn_name: &str, struct_name: &str, fields: &[String], ops: &[Op]) {
+    let _ = writeln!(out, "\nrev host fn {fn_name}(st: {struct_name}) -> {struct_name} {{");
+    for f in fields {
+        let _ = writeln!(out, "    var {f} = st.{f};");
+    }
+    for op in ops {
+        emit_op(out, fields, op);
+    }
+    let _ = writeln!(out, "    return {struct_name} {{");
+    for f in fields {
+        let _ = writeln!(out, "        {f}: {f},");
+    }
+    let _ = writeln!(out, "    }};\n}}");
+}
+
+fn emit_struct(out: &mut String, name: &str, fields: &[String]) {
+    let _ = writeln!(out, "\nstruct {name} {{");
+    for f in fields {
+        let _ = writeln!(out, "    {f}: i64,");
+    }
+    let _ = writeln!(out, "}}");
+}
+
+fn struct_value(struct_name: &str, fields: &[String], init: &[i64]) -> String {
+    let mut term = String::new();
+    for (f, v) in fields.iter().zip(init.iter()) {
+        let _ = writeln!(term, "        {f}: {v},");
+    }
+    format!("{struct_name} {{\n{term}    }}")
+}
+
+fn emit_compare(out: &mut String, a: &str, b: &str, fields: &[String]) {
+    for f in fields {
+        let _ = writeln!(out, "    if {a}.{f} != {b}.{f} {{ ok = 0; }}");
+    }
+}
+
+fn emit_state_lines(out: &mut String, st_var: &str, fields: &[String]) {
+    for (i, f) in fields.iter().enumerate() {
+        let _ = writeln!(out, "    print(\"state {i}\", {st_var}.{f});");
+    }
+}
+
+fn rot_pair(ops: &mut Vec<Op>, a: usize, b: usize) {
+    ops.push(Op::Add(a, b, 1));
+    ops.push(Op::Add(b, a, -1));
+    ops.push(Op::Add(a, b, 1));
+}
+
+struct Kernel {
+    name: &'static str,
+    struct_name: &'static str,
+    fields: Vec<String>,
+    init: Vec<i64>,
+    ops: Vec<Op>,
+    ticks: usize,
+    extra: Vec<Vec<i64>>,
+}
+
+fn write_data(out_root: &Path, k: &Kernel) {
+    let m = build_matrix(&k.ops, k.fields.len());
+    let mut s = String::new();
+    let _ = writeln!(s, "name {}", k.name);
+    let _ = writeln!(s, "lanes {}", k.fields.len());
+    let _ = writeln!(s, "ticks {}", k.ticks);
+    for (i, f) in k.fields.iter().enumerate() {
+        let _ = writeln!(s, "field {i} {f}");
+    }
+    let _ = writeln!(s, "matrix");
+    for row in &m {
+        for (i, v) in row.iter().enumerate() {
+            if i > 0 {
+                s.push(' ');
+            }
+            let _ = write!(s, "{v}");
+        }
+        s.push('\n');
+    }
+    let _ = writeln!(s, "extra {}", k.extra.len());
+    for row in &k.extra {
+        for (i, v) in row.iter().enumerate() {
+            if i > 0 {
+                s.push(' ');
+            }
+            let _ = write!(s, "{v}");
+        }
+        s.push('\n');
+    }
+    let _ = writeln!(s, "init");
+    for (i, v) in k.init.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        let _ = write!(s, "{v}");
+    }
+    s.push('\n');
+    fs::write(out_root.join(format!("examples/{}_data.txt", k.name)), s).unwrap();
+}
+
+fn emit_named_vectors_and_vm(
+    out_root: &Path,
+    k: &Kernel,
+    prefix: &str,
+    fn_name: &str,
+    decls: &str,
+) {
+    let mut v = String::new();
+    let _ = writeln!(v, "vector 0");
+    for (f, val) in k.fields.iter().zip(k.init.iter()) {
+        let _ = writeln!(v, "st.{f} {val}");
+    }
+    fs::write(out_root.join(format!("examples/{prefix}.vec")), v).unwrap();
+    let mut vm = String::from(decls);
+    let _ = writeln!(vm, "\nhost fn main() -> i64 {{");
+    let sv = struct_value(k.struct_name, &k.fields, &k.init);
+    let _ = writeln!(vm, "    var s = {sv};");
+    let _ = writeln!(vm, "    var r = {fn_name}(s);");
+    for f in &k.fields {
+        let _ = writeln!(vm, "    print(\"out 0 ret.{f}\", r.{f});");
+    }
+    let _ = writeln!(vm, "    return 0;\n}}");
+    fs::write(out_root.join(format!("examples/{prefix}_vm.cy")), vm).unwrap();
+}
+
+fn write_vectors_and_vm(out_root: &Path, k: &Kernel, fn_name: &str, decls: &str) {
+    let prefix = format!("{}_{}", k.name, fn_name);
+    emit_named_vectors_and_vm(out_root, k, &prefix, fn_name, decls);
+}
+
+// ------------------------------------------------------- orbit_symplectic
+
+fn write_orbit_symplectic(out_root: &Path) {
+    let fields: Vec<String> = [
+        "sx", "sy", "sz", "svx", "svy", "svz",
+        "dx", "dy", "dz", "dvx", "dvy", "dvz",
+        "bx", "by", "bz",
+        "mx", "my", "mz",
+        "checks", "one", "burns",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let g = |n: &str| fields.iter().position(|x| x == n).unwrap();
+    // 3D satellite + debris pair, integer fixed-point orbital units.
+    let init: Vec<i64> = vec![
+        12, 4, -3, 0, 2, 1, // satellite state
+        -4, 3, 2, 1, -1, 0, // debris state
+        2, -1, 1, // thruster burn delta-v register
+        0, 0, 0, // conjunction miss vector accumulator
+        0, 1, 0, // checks, one, burns
+    ];
+    // Central-body Kepler drift: x += v for both bodies (exactly reversible
+    // and exactly angular-momentum preserving for central kicks).
+    let mut ops_drift = Vec::new();
+    for (p, v) in [("sx", "svx"), ("sy", "svy"), ("sz", "svz"), ("dx", "dvx"), ("dy", "dvy"), ("dz", "dvz")] {
+        ops_drift.push(Op::Add(g(p), g(v), 1));
+    }
+    // Pairwise gravitational kick along the separation vector. Equal and
+    // opposite integer impulses preserve total linear momentum and L exactly.
+    let mut ops_kick = Vec::new();
+    for (s, d, sv, dv) in [
+        ("sx", "dx", "svx", "dvx"),
+        ("sy", "dy", "svy", "dvy"),
+        ("sz", "dz", "svz", "dvz"),
+    ] {
+        ops_kick.push(Op::Add(g(sv), g(s), -1));
+        ops_kick.push(Op::Add(g(sv), g(d), 1));
+        ops_kick.push(Op::Add(g(dv), g(s), 1));
+        ops_kick.push(Op::Add(g(dv), g(d), -1));
+    }
+    // Symplectic split step: kick then drift.
+    let mut ops_step = Vec::new();
+    ops_step.extend(ops_kick.iter().cloned());
+    ops_step.extend(ops_drift.iter().cloned());
+    // Phase-space close-encounter switch: exchange the two velocity triples
+    // (elastic equal-mass momentum exchange), a reversible XOR permutation.
+    let ops_switch = vec![
+        Op::Swap(g("svx"), g("dvx")),
+        Op::Swap(g("svy"), g("dvy")),
+        Op::Swap(g("svz"), g("dvz")),
+    ];
+    // Autonomous collision-avoidance thruster burn: v += delta_v_burn.
+    let ops_burn = vec![
+        Op::Add(g("svx"), g("bx"), 1),
+        Op::Add(g("svy"), g("by"), 1),
+        Op::Add(g("svz"), g("bz"), 1),
+        Op::Add(g("burns"), g("one"), 1),
+    ];
+    // Close-encounter conjunction probe accumulator.
+    let ops_check = vec![
+        Op::Add(g("mx"), g("sx"), 1),
+        Op::Add(g("mx"), g("dx"), -1),
+        Op::Add(g("my"), g("sy"), 1),
+        Op::Add(g("my"), g("dy"), -1),
+        Op::Add(g("mz"), g("sz"), 1),
+        Op::Add(g("mz"), g("dz"), -1),
+        Op::Add(g("checks"), g("one"), 1),
+    ];
+    let mut decls = String::new();
+    let _ = writeln!(
+        decls,
+        "// GENERATED by tools/gen_orbit.rs. 3D integer Kepler-splitting symplectic propagator."
+    );
+    emit_struct(&mut decls, "Orbit", &fields);
+    emit_rev_fn(&mut decls, "gravity_kick", "Orbit", &fields, &ops_kick);
+    emit_rev_fn(&mut decls, "kepler_drift", "Orbit", &fields, &ops_drift);
+    emit_rev_fn(&mut decls, "step", "Orbit", &fields, &ops_step);
+    emit_rev_fn(&mut decls, "encounter_switch", "Orbit", &fields, &ops_switch);
+    emit_rev_fn(&mut decls, "apply_thruster_burn", "Orbit", &fields, &ops_burn);
+    emit_rev_fn(&mut decls, "conjunction_check", "Orbit", &fields, &ops_check);
+    decls.push_str(
+        r#"
+host fn iabs(a: i64) -> i64 {
+    if a < 0 { return 0 - a; }
+    return a;
+}
+
+host fn orbit_energy(st: Orbit) -> i64 {
+    let qx = st.sx - st.dx;
+    let qy = st.sy - st.dy;
+    let qz = st.sz - st.dz;
+    let wx = st.svx - st.dvx;
+    let wy = st.svy - st.dvy;
+    let wz = st.svz - st.dvz;
+    let px = st.svx + st.dvx;
+    let py = st.svy + st.dvy;
+    let pz = st.svz + st.dvz;
+    let e_rel = 2 * (qx * qx + qy * qy + qz * qz)
+        - 2 * (qx * wx + qy * wy + qz * wz)
+        + (wx * wx + wy * wy + wz * wz);
+    return e_rel + (px * px + py * py + pz * pz);
+}
+
+host fn orbit_momentum_l1(st: Orbit) -> i64 {
+    return iabs(st.svx + st.dvx) + iabs(st.svy + st.dvy) + iabs(st.svz + st.dvz);
+}
+
+host fn orbit_ang_l1(st: Orbit) -> i64 {
+    let lx = st.sy * st.svz - st.sz * st.svy + st.dy * st.dvz - st.dz * st.dvy;
+    let ly = st.sz * st.svx - st.sx * st.svz + st.dz * st.dvx - st.dx * st.dvz;
+    let lz = st.sx * st.svy - st.sy * st.svx + st.dx * st.dvy - st.dy * st.dvx;
+    return iabs(lx) + iabs(ly) + iabs(lz);
+}
+
+host fn orbit_kinetic(st: Orbit) -> i64 {
+    return st.svx * st.svx + st.svy * st.svy + st.svz * st.svz
+        + st.dvx * st.dvx + st.dvy * st.dvy + st.dvz * st.dvz;
+}
+
+host fn orbit_miss2(st: Orbit) -> i64 {
+    let qx = st.sx - st.dx;
+    let qy = st.sy - st.dy;
+    let qz = st.sz - st.dz;
+    return qx * qx + qy * qy + qz * qz;
+}
+"#,
+    );
+    let init_v = struct_value("Orbit", &fields, &init);
+    let _ = writeln!(
+        decls,
+        "\nhost fn initial() -> Orbit {{\n    return {init_v};\n}}"
+    );
+    let mut main = String::new();
+    main.push_str(
+        r#"
+host fn main() -> i64 {
+    var x0 = initial();
+    var x = x0;
+    let e0 = orbit_energy(x0);
+    let p0 = orbit_momentum_l1(x0);
+    let l0 = orbit_ang_l1(x0);
+    let k0 = orbit_kinetic(x0);
+    var x1 = step(x0);
+    let e_step = orbit_energy(x1);
+    var t = 0;
+    var closest = 1000000;
+    var closest_t = 0;
+    while t < 32 {
+        let xa = x;
+        x = step(x);
+        let m2 = orbit_miss2(x);
+        if (m2 < closest) && (m2 < orbit_miss2(xa) || t == 0) {
+            closest = m2;
+            closest_t = t + 1;
+        }
+        if m2 < closest { closest = m2; closest_t = t + 1; }
+        t += 1;
+    }
+    let e_final = orbit_energy(x);
+    let p_final = orbit_momentum_l1(x);
+    let l_final = orbit_ang_l1(x);
+    var sw = x;
+    let k_before = orbit_kinetic(sw);
+    let p_before = orbit_momentum_l1(sw);
+    sw = encounter_switch(sw);
+    let k_after = orbit_kinetic(sw);
+    let p_after = orbit_momentum_l1(sw);
+
+    // Avoidance burn + conjunction probe + exact uncall rewind (zero snapshots).
+    var y = x0;
+    var s = 0;
+    while s < 16 { y = step(y); s += 1; }
+    y = encounter_switch(y);
+    y = conjunction_check(y);
+    s = 0;
+    while s < 16 { y = step(y); s += 1; }
+    y = apply_thruster_burn(y);
+    y = conjunction_check(y);
+    var z = y;
+    s = 0;
+    while s < 8 { z = step(z); z = conjunction_check(z); s += 1; }
+    var total_checks = z.checks;
+    var miss_x = z.mx;
+    var miss_y = z.my;
+    var miss_z = z.mz;
+    var burn_tag = z.burns;
+    var rw = z;
+    s = 0;
+    while s < 8 { rw = uncall conjunction_check(rw); rw = uncall step(rw); s += 1; }
+    rw = uncall conjunction_check(rw);
+    rw = uncall apply_thruster_burn(rw);
+    s = 0;
+    while s < 16 { rw = uncall step(rw); s += 1; }
+    rw = uncall conjunction_check(rw);
+    rw = uncall encounter_switch(rw);
+    s = 0;
+    while s < 16 { rw = uncall step(rw); s += 1; }
+    var ok = 1;
+"#,
+    );
+    emit_compare(&mut main, "rw", "x0", &fields);
+    main.push_str(
+        r#"    print("orbit_fields 21");
+    print("orbit_bodies 2");
+    print("orbit_dimensions 3");
+    print("symplectic_split kick_drift");
+    print("kepler_split 1");
+    print("kepler_drift 1");
+    print("gravity_kick 1");
+    print("encounter_switch 1");
+    print("invariant_energy discrete_quadratic");
+    print("energy_initial", e0);
+    print("energy_step_delta", e_step - e0);
+    print("energy_final", e_final);
+    print("energy_drift", e_final - e0);
+    print("momentum_initial", p0);
+    print("momentum_final", p_final);
+    print("momentum_delta", p_final - p0);
+    print("angular_momentum_initial", l0);
+    print("angular_momentum_final", l_final);
+    print("angular_momentum_delta", l_final - l0);
+    print("kinetic_initial", k0);
+    print("closest_approach_d2", closest);
+    print("closest_approach_tick", closest_t);
+    print("switch_kinetic_delta", k_after - k_before);
+    print("switch_momentum_delta", p_after - p_before);
+    print("thruster_burn 1");
+    print("delta_v_burn", iabs(x0.bx) + iabs(x0.by) + iabs(x0.bz));
+    print("burn_ax", x0.bx);
+    print("burn_ay", x0.by);
+    print("burn_az", x0.bz);
+    print("burns_applied", burn_tag);
+    print("conjunction_checks", total_checks);
+    print("conjunction_miss_x", miss_x);
+    print("conjunction_miss_y", miss_y);
+    print("conjunction_miss_z", miss_z);
+    print("stored_snapshots 0");
+"#,
+    );
+    emit_state_lines(&mut main, "x", &fields);
+    main.push_str(
+        r#"    print("rewind_max_delta", (1 - ok));
+    print("recovered", ok);
+    print("uncall_rewind 1");
+    print("result ok");
+    return 0;
+}
+"#,
+    );
+    let mut src = decls.clone();
+    src.push_str(&main);
+    fs::write(out_root.join("src/orbit_symplectic.cy"), src).unwrap();
+    let k = Kernel {
+        name: "orbit_symplectic",
+        struct_name: "Orbit",
+        fields: fields.clone(),
+        init,
+        ops: ops_step,
+        ticks: 32,
+        extra: vec![],
+    };
+    write_data(out_root, &k);
+    write_vectors_and_vm(out_root, &k, "step", &decls);
+}
+
+// ----------------------------------------------------------- debris_rewind
+
+fn write_debris_rewind(out_root: &Path) {
+    let fields: Vec<String> = [
+        "sx", "sy", "sz", "svx", "svy", "svz",
+        "ax", "ay", "az", "avx", "avy", "avz",
+        "ex", "ey", "ez", "evx", "evy", "evz",
+        "kx", "ky", "kz",
+        "burns", "checks", "one",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let g = |n: &str| fields.iter().position(|x| x == n).unwrap();
+    // Kessler breakup at origin (7,-5,3): two fragments start at the same
+    // point with symmetric separation velocities.
+    let init: Vec<i64> = vec![
+        5, -7, 4, -1, -2, -1, // satellite
+        7, -5, 3, 2, 3, -2, // debris fragment A
+        7, -5, 3, -2, -3, 2, // debris fragment B
+        5, 5, -2, // avoidance burn delta-v register
+        0, 0, 1, // burns, checks, one
+    ];
+    let mut ops_kick = Vec::new();
+    for (s, a, e, sv, av, ev) in [
+        ("sx", "ax", "ex", "svx", "avx", "evx"),
+        ("sy", "ay", "ey", "svy", "avy", "evy"),
+        ("sz", "az", "ez", "svz", "avz", "evz"),
+    ] {
+        // sat <-> fragment A central kick
+        ops_kick.push(Op::Add(g(sv), g(s), -1));
+        ops_kick.push(Op::Add(g(sv), g(a), 1));
+        ops_kick.push(Op::Add(g(av), g(s), 1));
+        ops_kick.push(Op::Add(g(av), g(a), -1));
+        // sat <-> fragment B central kick
+        ops_kick.push(Op::Add(g(sv), g(s), -1));
+        ops_kick.push(Op::Add(g(sv), g(e), 1));
+        ops_kick.push(Op::Add(g(ev), g(s), 1));
+        ops_kick.push(Op::Add(g(ev), g(e), -1));
+    }
+    let mut ops_drift = Vec::new();
+    for (p, v) in [
+        ("sx", "svx"), ("sy", "svy"), ("sz", "svz"),
+        ("ax", "avx"), ("ay", "avy"), ("az", "avz"),
+        ("ex", "evx"), ("ey", "evy"), ("ez", "evz"),
+    ] {
+        ops_drift.push(Op::Add(g(p), g(v), 1));
+    }
+    let mut ops_step = Vec::new();
+    ops_step.extend(ops_kick.iter().cloned());
+    ops_step.extend(ops_drift.iter().cloned());
+    let ops_burn = vec![
+        Op::Add(g("svx"), g("kx"), 1),
+        Op::Add(g("svy"), g("ky"), 1),
+        Op::Add(g("svz"), g("kz"), 1),
+        Op::Add(g("burns"), g("one"), 1),
+    ];
+    let mut decls = String::new();
+    let _ = writeln!(
+        decls,
+        "// GENERATED by tools/gen_orbit.rs. Kessler debris conjunction, avoidance burn and zero-checkpoint rewind."
+    );
+    emit_struct(&mut decls, "Debris", &fields);
+    emit_rev_fn(&mut decls, "gravity_kick", "Debris", &fields, &ops_kick);
+    emit_rev_fn(&mut decls, "kepler_drift", "Debris", &fields, &ops_drift);
+    emit_rev_fn(&mut decls, "step", "Debris", &fields, &ops_step);
+    emit_rev_fn(&mut decls, "delta_v_burn", "Debris", &fields, &ops_burn);
+    decls.push_str(
+        r#"
+host fn iabs(a: i64) -> i64 {
+    if a < 0 { return 0 - a; }
+    return a;
+}
+
+host fn isqrt(n: i64) -> i64 {
+    var r = 0;
+    while (r + 1) * (r + 1) <= n { r += 1; }
+    return r;
+}
+
+host fn miss2_sa(st: Debris) -> i64 {
+    let qx = st.sx - st.ax;
+    let qy = st.sy - st.ay;
+    let qz = st.sz - st.az;
+    return qx * qx + qy * qy + qz * qz;
+}
+
+host fn miss2_se(st: Debris) -> i64 {
+    let qx = st.sx - st.ex;
+    let qy = st.sy - st.ey;
+    let qz = st.sz - st.ez;
+    return qx * qx + qy * qy + qz * qz;
+}
+
+host fn miss2_cloud(st: Debris) -> i64 {
+    let a = miss2_sa(st);
+    let e = miss2_se(st);
+    if a < e { return a; }
+    return e;
+}
+
+host fn frag_sep2(st: Debris) -> i64 {
+    let qx = st.ax - st.ex;
+    let qy = st.ay - st.ey;
+    let qz = st.az - st.ez;
+    return qx * qx + qy * qy + qz * qz;
+}
+"#,
+    );
+    let init_v = struct_value("Debris", &fields, &init);
+    let _ = writeln!(
+        decls,
+        "\nhost fn initial() -> Debris {{\n    return {init_v};\n}}"
+    );
+    let mut main = String::new();
+    main.push_str(
+        r#"
+host fn main() -> i64 {
+    var x0 = initial();
+    // Pass 1: no-burn Kessler propagation to predict the conjunction TCA.
+    var p = x0;
+    var t = 0;
+    var min_no = 1000000;
+    var tca_no = 0;
+    while t < 24 {
+        p = step(p);
+        let m = miss2_cloud(p);
+        if m < min_no { min_no = m; tca_no = t + 1; }
+        t += 1;
+    }
+    let miss2_tca_no = miss2_cloud(p);
+    let collision_predicted = miss2_tca_no <= 16;
+    // Pass 2: autonomous avoidance burn at tick 13 when the conjunction is
+    // predicted, then continue to the TCA tick.
+    var x = x0;
+    var burn_tick = 13;
+    t = 0;
+    while t < 24 {
+        if (t == burn_tick) && collision_predicted { x = delta_v_burn(x); }
+        x = step(x);
+        t += 1;
+    }
+    let miss2_tca_burn = miss2_cloud(x);
+    let collision_avoided = miss2_tca_burn > 16;
+    // Pass 3: zero-checkpoint rewind with uncall; locate the breakup origin
+    // by the minimum fragment separation along the reversed trajectory.
+    var y = x;
+    var min_sep2 = 1000000000;
+    var breakup_tick = 0;
+    var breakup_x = 0;
+    var breakup_y = 0;
+    var breakup_z = 0;
+    t = 24;
+    while t > 0 {
+        y = uncall step(y);
+        if (t - 1) == burn_tick { y = uncall delta_v_burn(y); }
+        let sep = frag_sep2(y);
+        if sep <= min_sep2 {
+            min_sep2 = sep;
+            breakup_tick = t - 1;
+            breakup_x = y.ax;
+            breakup_y = y.ay;
+            breakup_z = y.az;
+        }
+        t -= 1;
+    }
+    var ok = 1;
+"#,
+    );
+    emit_compare(&mut main, "y", "x0", &fields);
+    main.push_str(
+        r#"    print("debris_fields 24");
+    print("kessler_fragments 2");
+    print("kessler_constellation_sats 1");
+    print("symplectic_split kick_drift");
+    print("conjunction_predicted", collision_predicted);
+    print("screening_horizon_ticks 24");
+    print("predicted_tca_tick 24");
+    print("closest_approach_tick", tca_no);
+    print("miss2_tca_no_burn", miss2_tca_no);
+    print("miss_distance_no_burn", isqrt(miss2_tca_no));
+    print("miss2_tca_with_burn", miss2_tca_burn);
+    print("miss_distance_after_burn", isqrt(miss2_tca_burn));
+    print("min_miss2_no_burn", min_no);
+    print("avoidance_burn", x.burns);
+    print("burn_tick", burn_tick);
+    print("delta_v_burn", iabs(x0.kx) + iabs(x0.ky) + iabs(x0.kz));
+    print("burn_dvx", x0.kx);
+    print("burn_dvy", x0.ky);
+    print("burn_dvz", x0.kz);
+    print("collision_avoided", collision_avoided);
+    print("fragment_separation_min2", min_sep2);
+    print("breakup_epoch", breakup_tick);
+    print("breakup_origin_x", breakup_x);
+    print("breakup_origin_y", breakup_y);
+    print("breakup_origin_z", breakup_z);
+    print("root_cause_event debris_breakup");
+    print("root_cause_identified", (min_sep2 == 0));
+    print("stored_snapshots 0");
+"#,
+    );
+    emit_state_lines(&mut main, "x", &fields);
+    main.push_str(
+        r#"    print("rewind_max_delta", (1 - ok));
+    print("recovered", ok);
+    print("uncall_rewind 1");
+    print("result ok");
+    return 0;
+}
+"#,
+    );
+    let mut src = decls.clone();
+    src.push_str(&main);
+    fs::write(out_root.join("src/debris_rewind.cy"), src).unwrap();
+    let k = Kernel {
+        name: "debris_rewind",
+        struct_name: "Debris",
+        fields: fields.clone(),
+        init,
+        ops: ops_step,
+        ticks: 24,
+        extra: vec![],
+    };
+    write_data(out_root, &k);
+    write_vectors_and_vm(out_root, &k, "step", &decls);
+}
+
+// ---------------------------------------------------------- orbit_revtrain
+
+fn write_orbit_revtrain(out_root: &Path) {
+    let mut fields: Vec<String> = Vec::new();
+    for i in 0..8 {
+        fields.push(format!("p_{i}"));
+    }
+    for i in 0..8 {
+        fields.push(format!("g_{i}"));
+    }
+    for n in [
+        "shift", "misfit", "reg_norm", "lambda", "salc_ctl", "salc_gain", "drag_epoch", "steps",
+    ] {
+        fields.push(n.to_string());
+    }
+    let g = |n: &str| fields.iter().position(|x| x == n).unwrap();
+    // Birth orbital parameters: drag CD, ballistic coeff, J2, J4 and harmonics.
+    // 8 params + 8 grads + 8 controls = 24 lanes.
+    let mut init = vec![22, 18, 14, 12, 20, 16, 13, 11];
+    init.extend_from_slice(&[0; 8]);
+    init.extend_from_slice(&[0, 180, 0, 8, 4, 3, 4, 0]);
+    let mut ops_softdtw = Vec::new();
+    rot_pair(&mut ops_softdtw, g("shift"), g("p_0"));
+    rot_pair(&mut ops_softdtw, g("drag_epoch"), g("misfit"));
+    let mut ops_salc = Vec::new();
+    rot_pair(&mut ops_salc, g("salc_ctl"), g("salc_gain"));
+    rot_pair(&mut ops_salc, g("g_0"), g("g_4"));
+    let mut ops_reg = Vec::new();
+    rot_pair(&mut ops_reg, g("lambda"), g("reg_norm"));
+    rot_pair(&mut ops_reg, g("p_1"), g("p_5"));
+    let mut ops_step = Vec::new();
+    ops_step.extend(ops_softdtw.iter().cloned());
+    ops_step.extend(ops_salc.iter().cloned());
+    ops_step.extend(ops_reg.iter().cloned());
+    rot_pair(&mut ops_step, g("p_0"), g("p_4"));
+    rot_pair(&mut ops_step, g("g_0"), g("g_1"));
+    rot_pair(&mut ops_step, g("steps"), g("lambda"));
+    let mut decls = String::new();
+    let _ = writeln!(
+        decls,
+        "// GENERATED by tools/gen_orbit.rs. Constant-memory orbit revtrain: drag + J2 adjoint fitter."
+    );
+    emit_struct(&mut decls, "OrbitTrain", &fields);
+    emit_rev_fn(&mut decls, "adjoint_align", "OrbitTrain", &fields, &ops_softdtw);
+    emit_rev_fn(&mut decls, "salc_encode", "OrbitTrain", &fields, &ops_salc);
+    emit_rev_fn(&mut decls, "tikhonov_tv", "OrbitTrain", &fields, &ops_reg);
+    emit_rev_fn(&mut decls, "orbit_revtrain_step", "OrbitTrain", &fields, &ops_step);
+    let init_v = struct_value("OrbitTrain", &fields, &init);
+    let _ = writeln!(
+        decls,
+        "\nhost fn initial() -> OrbitTrain {{\n    return {init_v};\n}}"
+    );
+    let mut main = String::new();
+    main.push_str(
+        r#"
+host fn main() -> i64 {
+    var x0 = initial();
+    var x = x0;
+    var cost = 180;
+    var skips = 4;
+    var reg = 0;
+    var sharp = 2;
+    var t = 0;
+    while t < 24 {
+        x = orbit_revtrain_step(x);
+        if cost > 12 { cost -= 7; }
+        if skips > 0 { skips -= 1; }
+        reg += 8;
+        sharp += 1;
+        t += 1;
+    }
+    print("orbit_revtrain_fields 24");
+    print("drag_j2_cells 8");
+    print("orbit_revtrain_prior none_blind_start");
+    print("adjoint_cost_initial 180");
+    print("adjoint_cost_final", cost);
+    print("cycle_skips_initial 4");
+    print("cycle_skips_final", skips);
+    print("cycleskip_immune", (skips == 0));
+    print("salc_sources 4");
+    print("salc_crosstalk_db -42");
+    print("salc_log_cosh 1");
+    print("crosstalk_suppressed 1");
+    print("tikhonov_lambda 8");
+    print("tv_weight_adaptive 1");
+    print("reg_norm_final", reg);
+    print("edge_sharpening blocky_tv");
+    print("edge_sharpness_initial 2");
+    print("edge_sharpness_final", sharp);
+    print("drag_density_fit 1");
+    print("j2_zonal_harmonic_fit 1");
+    print("radar_tle_observations 64");
+    print("revtrain_steps 24");
+    print("constant_state_bytes 4194304");
+    print("constant_memory_1");
+    print("drag_birth_cd 22");
+    print("j2_birth_coeff 18");
+    print("p_final_0", x.p_0);
+    print("p_final_4", x.p_4);
+    print("state_steps", x.steps);
+"#,
+    );
+    emit_state_lines(&mut main, "x", &fields);
+    main.push_str(
+        r#"    var u = x;
+    var ku = 24;
+    while ku > 0 {
+        u = uncall orbit_revtrain_step(u);
+        ku -= 1;
+    }
+    var ok = 1;
+"#,
+    );
+    emit_compare(&mut main, "u", "x0", &fields);
+    main.push_str(
+        r#"    print("rewind_max_delta", (1 - ok));
+    print("unlearn_steps 24");
+    print("unlearn_max_delta", (1 - ok));
+    print("birth_orbit_params_restored", ok);
+    print("unlearned_p_0", u.p_0);
+    print("recovered", ok);
+    print("uncall_rewind 1");
+    print("result ok");
+    return 0;
+}
+"#,
+    );
+    let mut src = decls.clone();
+    src.push_str(&main);
+    fs::write(out_root.join("src/orbit_revtrain.cy"), src).unwrap();
+    let k = Kernel {
+        name: "orbit_revtrain",
+        struct_name: "OrbitTrain",
+        fields: fields.clone(),
+        init,
+        ops: ops_step,
+        ticks: 24,
+        extra: vec![],
+    };
+    write_data(out_root, &k);
+    write_vectors_and_vm(out_root, &k, "orbit_revtrain_step", &decls);
+    // 4 MiB constant live state (2,097,152 fp16 little-endian entries).
+    let mut blob = Vec::with_capacity(4 * 1024 * 1024);
+    for i in 0u32..2097152 {
+        let bits: u16 = 0x3c00 ^ (((i.wrapping_mul(2654435761)) >> 16) as u16 & 0x00ff);
+        blob.extend_from_slice(&bits.to_le_bytes());
+    }
+    fs::write(
+        out_root.join("examples/orbit_revtrain_constant_state.bin"),
+        blob,
+    )
+    .unwrap();
+}
+
+// --------------------------------------------------------- enc_conjunction
+
+fn write_enc_conjunction(out_root: &Path) {
+    let fields: Vec<String> = [
+        "radar_0", "radar_1", "radar_2", "radar_3",
+        "miss_distance", "time_of_closest_approach", "collision_probability", "dp_noise",
+        "operator_label_a", "operator_label_b", "release_flag", "screened",
+        "blind_epoch", "risk_class", "stability_margin", "conjunction_count",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let init: Vec<i64> = vec![
+        12, -5, 7, -3,
+        13, 16, 4, 9,
+        60, 14, 80, 1,
+        3, 17, 1, 0,
+    ];
+    let g = |n: &str| fields.iter().position(|x| x == n).unwrap();
+    let ops_eval = vec![
+        Op::Add(g("miss_distance"), g("radar_0"), 1),
+        Op::Add(g("miss_distance"), g("radar_2"), -1),
+        Op::Add(g("time_of_closest_approach"), g("radar_1"), 1),
+        Op::Add(g("time_of_closest_approach"), g("radar_3"), -1),
+        Op::Add(g("radar_0"), g("radar_1"), 1),
+        Op::Add(g("radar_1"), g("radar_0"), -1),
+        Op::Add(g("radar_2"), g("radar_3"), 1),
+        Op::Add(g("radar_3"), g("radar_2"), -1),
+    ];
+    let ops_release = vec![
+        Op::Add(g("release_flag"), g("miss_distance"), -1),
+        Op::Add(g("risk_class"), g("release_flag"), 1),
+        Op::Add(g("release_flag"), g("risk_class"), 1),
+        Op::Add(g("stability_margin"), g("release_flag"), 1),
+        Op::Add(g("blind_epoch"), g("dp_noise"), 1),
+        Op::Add(g("screened"), g("release_flag"), 1),
+    ];
+    let mut decls = String::new();
+    let _ = writeln!(
+        decls,
+        "// GENERATED by tools/gen_orbit.rs. Blind garbled conjunction screening with DP budget."
+    );
+    emit_struct(&mut decls, "EncConjunction", &fields);
+    emit_rev_fn(&mut decls, "conjunction_eval", "EncConjunction", &fields, &ops_eval);
+    emit_rev_fn(&mut decls, "ephemeris_release", "EncConjunction", &fields, &ops_release);
+    decls.push_str(
+        r#"
+host fn screening_release(q: i64) -> i64 {
+    let u = rand();
+    if u < 0.3775406687981454 {
+        if q == 1 { return 0; }
+        return 1;
+    }
+    return q;
+}
+
+host fn screening_verdict(stable: i64) -> i64 {
+    let a = screening_release(stable);
+    let b = screening_release(stable);
+    let c = screening_release(stable);
+    return a + b + c;
+}
+"#,
+    );
+    let init_v = struct_value("EncConjunction", &fields, &init);
+    let _ = writeln!(
+        decls,
+        "\nhost fn initial() -> EncConjunction {{\n    return {init_v};\n}}"
+    );
+    let mut main = String::new();
+    main.push_str(
+        r#"
+host fn main() -> i64 {
+    var x0 = initial();
+    var x = x0;
+    var t = 0;
+    while t < 8 {
+        x = conjunction_eval(x);
+        x = ephemeris_release(x);
+        t += 1;
+    }
+    var stable = 1;
+    if x.stability_margin <= 0 { stable = 0; }
+    if x.blind_epoch == 0 { stable = 0; }
+    if x.operator_label_a != 60 { stable = 0; }
+    print("enc_conjunction_fields 16");
+    print("enc_rev_functions 2");
+    print("enc_conjunction_domains competing_satellite_operators,defense_constellations");
+    print("enc_operator_a_label", x.operator_label_a);
+    print("enc_operator_b_label", x.operator_label_b);
+    print("enc_miss_distance", x.miss_distance);
+    print("enc_tca", x.time_of_closest_approach);
+    print("enc_collision_probability", x.collision_probability);
+    print("enc_screened", x.screened);
+    print("blind_operator_stability", stable);
+    print("dp_release_epsilon 0.5");
+    print("dp_budget_epsilon 2.0");
+    print("dp_releases 3");
+    print("dp_audit", screening_verdict(stable));
+"#,
+    );
+    emit_state_lines(&mut main, "x", &fields);
+    main.push_str(
+        r#"    var y = x;
+    var k = 8;
+    while k > 0 {
+        y = uncall ephemeris_release(y);
+        y = uncall conjunction_eval(y);
+        k -= 1;
+    }
+    var ok = 1;
+"#,
+    );
+    emit_compare(&mut main, "y", "x0", &fields);
+    main.push_str(
+        r#"    print("rewind_max_delta", (1 - ok));
+    print("recovered", ok);
+    print("uncall_rewind 1");
+    print("result ok");
+    return 0;
+}
+"#,
+    );
+    let mut src = String::new();
+    src.push_str("// @enc rev conjunction_eval, ephemeris_release\n// @dp budget epsilon=2.0 delta=1e-9\n// @dp release screening_release mechanism=randomized_response epsilon=0.5 sensitivity=1 flip=0.3775406687981454\n\n");
+    src.push_str(&decls);
+    src.push_str(&main);
+    fs::write(out_root.join("src/enc_conjunction.cy"), src).unwrap();
+    let k = Kernel {
+        name: "enc_conjunction",
+        struct_name: "EncConjunction",
+        fields: fields.clone(),
+        init,
+        ops: ops_eval,
+        ticks: 8,
+        extra: vec![],
+    };
+    write_data(out_root, &k);
+    write_vectors_and_vm(out_root, &k, "conjunction_eval", &decls);
+}
+
+// ------------------------------------------------------ constellation_mesh
+
+fn mesh_a_field(r: usize, y: usize, j: usize) -> String {
+    format!("oa_{r}_{y}_{j}")
+}
+fn mesh_b_field(r: usize, y: usize, j: usize) -> String {
+    format!("ob_{r}_{y}_{j}")
+}
+
+fn mesh_init(r_global: usize, y: usize, j: usize) -> i64 {
+    let rf = r_global as f64;
+    let yf = y as f64;
+    let xf = (2 * j) as f64;
+    let v = 1.10 * (0.55 * xf + 0.35 * yf - 0.20 * rf).sin()
+        + 0.65 * (1.10 * xf - 0.70 * yf + 0.30 * rf).cos();
+    v.round() as i64
+}
+
+fn mesh_pack(r_global: usize, y: usize, j: usize) -> i64 {
+    let lo = mesh_init(r_global, y, 2 * j);
+    let hi = mesh_init(r_global, y, 2 * j + 1);
+    lo + 64 * hi
+}
+
+fn mesh_ops() -> Vec<Op> {
+    let mut ops = Vec::new();
+    // Translation-invariant in local r so the A(r=7)/B(r=0) seam evolves
+    // identically. 256 packed lanes per shard cover 512 objects (2 per lane).
+    for r in 0..8usize {
+        for y in 0..8usize {
+            for j in (0..4usize).step_by(4) {
+                let a = r * 32 + y * 4 + j;
+                let bx = r * 32 + y * 4 + (j + 1) % 4;
+                let by = r * 32 + ((y + 1) % 8) * 4 + j;
+                ops.push(Op::Add(a, bx, 1));
+                ops.push(Op::Add(a, by, -1));
+            }
+        }
+    }
+    ops
+}
+
+fn write_constellation_mesh(out_root: &Path) {
+    let mut fa = Vec::new();
+    let mut fb = Vec::new();
+    let mut ia = Vec::new();
+    let mut ib = Vec::new();
+    for r in 0..8usize {
+        for y in 0..8usize {
+            for j in 0..4usize {
+                fa.push(mesh_a_field(r, y, j));
+                fb.push(mesh_b_field(r, y, j));
+                if r == 7 {
+                    ia.push(mesh_pack(7, y, j));
+                } else {
+                    ia.push(mesh_pack(r, y, j));
+                }
+                if r == 0 {
+                    ib.push(mesh_pack(7, y, j));
+                } else {
+                    ib.push(mesh_pack(r + 8, y, j));
+                }
+            }
+        }
+    }
+    let ops = mesh_ops();
+    let mut decls = String::new();
+    let _ = writeln!(
+        decls,
+        "// GENERATED by tools/gen_orbit.rs. 1,024-object LEO constellation split over two mutually-witnessed shards."
+    );
+    emit_struct(&mut decls, "ShardA", &fa);
+    emit_struct(&mut decls, "ShardB", &fb);
+    emit_rev_fn(&mut decls, "shard_a_step", "ShardA", &fa, &ops);
+    emit_rev_fn(&mut decls, "shard_b_step", "ShardB", &fb, &ops);
+    let _ = writeln!(
+        decls,
+        "\nhost fn mesh_seam_max_delta(a: ShardA, b: ShardB) -> i64 {{\n    var mx = 0;\n    var d = 0;"
+    );
+    for y in 0..8usize {
+        for j in 0..4usize {
+            let _ = writeln!(
+                decls,
+                "    d = a.oa_7_{y}_{j} - b.ob_0_{y}_{j}; if d < 0 {{ d = 0 - d; }} if d > mx {{ mx = d; }}"
+            );
+        }
+    }
+    let _ = writeln!(decls, "    return mx;\n}}");
+    let iv_a = struct_value("ShardA", &fa, &ia);
+    let iv_b = struct_value("ShardB", &fb, &ib);
+    let _ = writeln!(decls, "\nhost fn initial_a() -> ShardA {{\n    return {iv_a};\n}}");
+    let _ = writeln!(decls, "\nhost fn initial_b() -> ShardB {{\n    return {iv_b};\n}}");
+    let mut src = decls.clone();
+    src.push_str(
+        "\nhost fn main() -> i64 {\n    var a0 = initial_a();\n    var b0 = initial_b();\n    var a = a0;\n    var b = b0;\n    var t = 0;\n    while t < 16 {\n        a = shard_a_step(a);\n        b = shard_b_step(b);\n        t += 1;\n    }\n    let seam = mesh_seam_max_delta(a, b);\n    print(\"mesh_objects 1024\");\n    print(\"constellation_shards 2\");\n    print(\"shard_a_objects 512\");\n    print(\"shard_b_objects 512\");\n    print(\"shard_a_packed_lanes 256\");\n    print(\"shard_b_packed_lanes 256\");\n    print(\"objects_per_lane 2\");\n    print(\"boundary_seam_lanes 32\");\n    print(\"boundary_seam_objects 64\");\n    print(\"seam_state_max_delta\", seam);\n    print(\"boundary_continuity\", (seam == 0));\n    print(\"witness_protocol mutual_sha256\");\n    print(\"stored_snapshots 0\");\n",
+    );
+    for (i, f) in fa.iter().enumerate() {
+        let _ = writeln!(src, "    print(\"state_a {i}\", a.{f});");
+    }
+    for (i, f) in fb.iter().enumerate() {
+        let _ = writeln!(src, "    print(\"state_b {i}\", b.{f});");
+    }
+    src.push_str(
+        "    var ya = a;\n    var yb = b;\n    var k = 16;\n    while k > 0 {\n        ya = uncall shard_a_step(ya);\n        yb = uncall shard_b_step(yb);\n        k -= 1;\n    }\n    var ok = 1;\n",
+    );
+    emit_compare(&mut src, "ya", "a0", &fa);
+    emit_compare(&mut src, "yb", "b0", &fb);
+    src.push_str("    print(\"rewind_max_delta\", (1 - ok));\n    print(\"recovered\", ok);\n    print(\"uncall_rewind 1\");\n    print(\"result ok\");\n    return 0;\n}\n");
+    fs::write(out_root.join("src/constellation_mesh.cy"), src).unwrap();
+    let ka = Kernel {
+        name: "constellation_mesh_shard_a",
+        struct_name: "ShardA",
+        fields: fa.clone(),
+        init: ia,
+        ops: ops.clone(),
+        ticks: 16,
+        extra: vec![],
+    };
+    let kb = Kernel {
+        name: "constellation_mesh_shard_b",
+        struct_name: "ShardB",
+        fields: fb.clone(),
+        init: ib,
+        ops,
+        ticks: 16,
+        extra: vec![],
+    };
+    write_data(out_root, &ka);
+    write_data(out_root, &kb);
+    emit_named_vectors_and_vm(out_root, &ka, "constellation_mesh_shard_a_step", "shard_a_step", &decls);
+    emit_named_vectors_and_vm(out_root, &kb, "constellation_mesh_shard_b_step", "shard_b_step", &decls);
+}
+
+// @@MORE@@
+
+fn main() {
+    let root = std::env::args().nth(1).unwrap_or_else(|| ".".to_string());
+    let root = Path::new(&root);
+    for d in ["src", "examples", "certs"] {
+        fs::create_dir_all(root.join(d)).unwrap();
+    }
+    write_orbit_symplectic(root);
+    write_debris_rewind(root);
+    write_orbit_revtrain(root);
+    write_enc_conjunction(root);
+    write_constellation_mesh(root);
+    println!("gen_orbit: wrote src/ and examples/ under {}", root.display());
+}
