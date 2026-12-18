@@ -24,7 +24,8 @@ make prove_enc_conjunction      # blind garbled conjunction screening + differen
 make prove_constellation_mesh   # 1,024-object LEO constellation across two SHA-256 witnessed shards
 make prove_ane_latency          # 10,000-tick wired-IOSurface ANE tail-latency gates
 make prove_verilog              # structural Verilog, Landauer certificates, three-plane parity
-make demo                       # render and decode-check demo/orbit_rev_showcase.mp4
+make demo                       # render and decode-check demo/orbit_rev_showcase.mp4 (1080p30)
+make demo_hq                    # render the 4K60 cinematic film + soundtrack (demo/orbit_rev_showcase_4k60.mp4)
 make prove                      # all of the above
 ```
 
@@ -42,7 +43,8 @@ make prove                      # all of the above
 | `tools/orbit_udp.rs` | Zero-allocation fixed-ring UDP space-surveillance radar telemetry receiver with CRC, token, replay, length and bounds rejection plus bit-exact orbital-state rollback. |
 | `tools/orbit_witness.rs` | Pure-Rust mutual SHA-256 witness, seam-continuity check and single-bit tamper test for the two constellation shards. |
 | `tools/verilog_export/` | Structural Verilog emitter (`1 assign` per gate), gate-level simulator and thermodynamic Landauer certificate generator. |
-| `demo/render.rs`, `demo/gfx.rs`, `demo/scenes.rs` | Pure-Rust raw RGB renderer (5x7 bitmap font, antialiased rings and glows, 3D orbital projection, per-pixel Earth sphere, exact map rewind trajectory) piped to `ffmpeg` for `demo/orbit_rev_showcase.mp4`. |
+| `demo/render.rs`, `demo/gfx.rs`, `demo/scenes.rs` | Pure-Rust raw RGB renderer (5x7 bitmap font, antialiased rings and glows, 3D orbital projection, per-pixel Earth sphere, exact map rewind trajectory) piped to `ffmpeg` for `demo/orbit_rev_showcase.mp4` (1080p30). |
+| `demo/render_hq.rs`, `demo/hq/`, `demo/gen_font_atlas.swift` | 4K60 cinematic renderer: analytical antialiasing, CoreText font atlases, fbm Earth shader with clouds/city lights/atmosphere, nine worker threads with in-order frame delivery, procedural 48 kHz stereo soundtrack synth and H.264/AAC encode for `demo/orbit_rev_showcase_4k60.mp4`. |
 | `tests/prove_*.sh` | Fail-closed harnesses for every proof gate. |
 
 ## Measured receipts
@@ -142,6 +144,13 @@ Demo:    demo/orbit_rev_showcase.mp4, 1920x1080 H.264 high profile CRF 16, 30 fp
          900 frames; four 7.5 s scenes: 3D Earth/LEO orbital shell with Kessler debris,
          blind encrypted conjunction screening with DP budget, ANE thruster avoidance burn,
          exact reverse-time rewind tracing debris back to origin with MAX DELTA = 0.000000
+
+Demo HQ: demo/orbit_rev_showcase_4k60.mp4, 3840x2160 H.264 High CRF 15, 60 fps, 40 s,
+         2400 frames, 9 render threads, 96.6 s end-to-end; AAC LC 48 kHz stereo 256 kbps
+         procedural soundtrack (mean -18.7 dB, max -1.4 dB); 36 MiB;
+         six chapters: INTRO, ORBITAL SHELL, BLIND SCREENING, AVOIDANCE BURN,
+         EXACT REWIND, OUTRO; CoreText Avenir Next + Menlo typography, antialiased
+         primitives, HQ Earth shader, exact integer rewind trajectory, MAX|DELTA| = 0.000000
 ```
 
 ## Theoretical grounding
@@ -155,7 +164,7 @@ Demo:    demo/orbit_rev_showcase.mp4, 1920x1080 H.264 high profile CRF 16, 30 fp
 
 ## Demo
 
-`demo/orbit_rev_showcase.mp4` is a dark 1080p30 H.264 MP4 rendered from pure Rust framing code with four 7.5-second scenes, fade transitions, a title/scene/timecode chrome and a live segmented timeline:
+`demo/orbit_rev_showcase.mp4` is a dark 1080p30 H.264 MP4 (30 s) rendered from pure Rust framing code with four 7.5-second scenes, fade transitions, a title/scene/timecode chrome and a live segmented timeline. `demo/orbit_rev_showcase_4k60.mp4` is the 40 s 4K60 cinematic cut with real typography, analytically antialiased graphics, an upgraded Earth shader, a 48 kHz stereo soundtrack synthesised in Rust, an intro title card and a metric-card outro (`make demo_hq`; font atlases are regenerated with Swift/CoreText when missing):
 
 1. **ORBIT SHELL** — a 3D Earth and three LEO orbital shells with 48 constellation satellites and 180 Kessler debris fragments, while orbit energy, momentum and angular-momentum conservation receipts stay at zero.
 2. **BLIND SCREENING** — two sealed operators on crossing orbits approach a predicted TCA while garbled conjunction screening and a differential-privacy budget run without revealing classified ephemerides.

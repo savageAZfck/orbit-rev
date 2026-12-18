@@ -6,9 +6,9 @@ ifeq ($(strip $(FFMPEG)),)
 FFMPEG := $(firstword $(wildcard $(HOME)/Library/*/*/lib/*/site-packages/imageio_ffmpeg/binaries/ffmpeg-*))
 endif
 
-.PHONY: all build gen demo prove prove_orbit prove_debris_rewind prove_orbit_revtrain \
+.PHONY: all build gen fonts demo demo_hq prove prove_orbit prove_debris_rewind prove_orbit_revtrain \
         prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog \
-        prove_demo clean
+        prove_demo prove_demo_hq clean
 
 all: prove
 
@@ -18,6 +18,7 @@ build:
 	rustc -O tools/orbit_udp.rs -o build/orbit_udp
 	rustc -O tools/orbit_witness.rs -o build/orbit_witness
 	rustc -O demo/render.rs -o build/render
+	rustc -O --edition 2021 demo/render_hq.rs -o build/render_hq
 	cd tools/ane_orbit && cargo build --release --offline
 	cd tools/verilog_export && cargo build --release --offline
 	chmod +x tests/*.sh
@@ -25,10 +26,20 @@ build:
 gen: build
 	./build/gen_orbit "$(ROOT)" > /dev/null
 
+fonts:
+	@if [ ! -f demo/fonts/display.bin ] || [ ! -f demo/fonts/medium.bin ] || [ ! -f demo/fonts/mono.bin ]; then \
+		swift demo/gen_font_atlas.swift demo/fonts; \
+	fi
+
 demo: build
 	mkdir -p demo
 	FFMPEG="$(FFMPEG)" ./build/render demo/orbit_rev_showcase.mp4
 	@if [ -n "$(FFMPEG)" ]; then FFMPEG="$(FFMPEG)" bash tests/prove_demo.sh; else echo "ffmpeg not found; set FFMPEG"; exit 1; fi
+
+demo_hq: build fonts
+	mkdir -p demo
+	FFMPEG="$(FFMPEG)" ./build/render_hq demo/orbit_rev_showcase_4k60.mp4
+	@if [ -n "$(FFMPEG)" ]; then FFMPEG="$(FFMPEG)" bash tests/prove_demo_hq.sh; else echo "ffmpeg not found; set FFMPEG"; exit 1; fi
 
 prove_orbit: build
 	COYOTE="$(COYOTE)" bash tests/prove_orbit.sh
@@ -54,7 +65,10 @@ prove_verilog: build
 prove_demo: build
 	COYOTE="$(COYOTE)" bash tests/prove_demo.sh
 
-prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog demo
+prove_demo_hq: build
+	COYOTE="$(COYOTE)" bash tests/prove_demo_hq.sh
+
+prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_demo_hq demo
 	@echo "ALL ORBIT-REV HARNESSES PASS"
 
 clean:
