@@ -24,112 +24,14 @@
 //
 // Compile: rustc -O --edition 2021 tools/certified_fmm.rs -o build/certified_fmm
 
+mod interval;
+use interval::{next_down, next_up, Iv};
+
 const PI: f64 = std::f64::consts::PI;
 const LEAF_MAX_MODERATE: usize = 4;
 const LEAF_MAX_50K: usize = 24;
 const MAX_DEPTH: usize = 18;
 const MAC_FACTOR: f64 = 12.0;
-
-fn next_up(x: f64) -> f64 {
-    if x.is_nan() || x == f64::INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return f64::from_bits(1);
-    }
-    let bits = x.to_bits();
-    if x > 0.0 {
-        f64::from_bits(bits + 1)
-    } else {
-        f64::from_bits(bits - 1)
-    }
-}
-
-fn next_down(x: f64) -> f64 {
-    -next_up(-x)
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Iv {
-    lo: f64,
-    hi: f64,
-}
-
-impl Iv {
-    fn pt(x: f64) -> Iv {
-        assert!(x.is_finite(), "non-finite point interval");
-        Iv { lo: x, hi: x }
-    }
-    fn new(lo: f64, hi: f64) -> Iv {
-        assert!(lo.is_finite() && hi.is_finite() && lo <= hi, "bad interval");
-        Iv { lo, hi }
-    }
-    fn add(self, b: Iv) -> Iv {
-        Iv {
-            lo: next_down(self.lo + b.lo),
-            hi: next_up(self.hi + b.hi),
-        }
-    }
-    fn sub(self, b: Iv) -> Iv {
-        Iv {
-            lo: next_down(self.lo - b.hi),
-            hi: next_up(self.hi - b.lo),
-        }
-    }
-    fn neg(self) -> Iv {
-        Iv {
-            lo: -self.hi,
-            hi: -self.lo,
-        }
-    }
-    fn mul(self, b: Iv) -> Iv {
-        let p1 = self.lo * b.lo;
-        let p2 = self.lo * b.hi;
-        let p3 = self.hi * b.lo;
-        let p4 = self.hi * b.hi;
-        let lo = p1.min(p2).min(p3).min(p4);
-        let hi = p1.max(p2).max(p3).max(p4);
-        Iv {
-            lo: next_down(lo),
-            hi: next_up(hi),
-        }
-    }
-    fn div(self, b: Iv) -> Iv {
-        assert!(
-            b.lo > 0.0 || b.hi < 0.0,
-            "division by interval containing zero"
-        );
-        let q1 = self.lo / b.lo;
-        let q2 = self.lo / b.hi;
-        let q3 = self.hi / b.lo;
-        let q4 = self.hi / b.hi;
-        let lo = q1.min(q2).min(q3).min(q4);
-        let hi = q1.max(q2).max(q3).max(q4);
-        Iv {
-            lo: next_down(lo),
-            hi: next_up(hi),
-        }
-    }
-    fn sqrt(self) -> Iv {
-        assert!(self.hi >= 0.0, "sqrt of negative interval");
-        let lo = if self.lo <= 0.0 {
-            0.0
-        } else {
-            next_down(self.lo.sqrt())
-        };
-        let hi = next_up(self.hi.sqrt());
-        Iv { lo, hi }
-    }
-    fn sqr(self) -> Iv {
-        self.mul(self)
-    }
-    fn abs_hi(self) -> f64 {
-        self.lo.abs().max(self.hi.abs())
-    }
-    fn contains(&self, x: f64) -> bool {
-        x >= self.lo && x <= self.hi
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Iv3 {

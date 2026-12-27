@@ -6,21 +6,25 @@
 // to azimuth/elevation) from three real ground sites (Eglin AN/FPS-85,
 // Haystack Observatory, NASA Wallops) during the ISS pass at 11820-12090 s
 // after the TLE epoch.  Station ECI position and Earth-rotation velocity come
-// from WGS84 geodetic coordinates and GMST Earth rotation.  The noiseless
-// synthetic radar observables are generated from the real ISS (NORAD 25544)
-// reference state in data/tle/sgp4_ref.json propagated under the declared
-// two-body model.  Interval arithmetic uses outward rounding at every
-// operation.  A 6D interval Krawczyk operator is formed with a weighted
-// least-squares left inverse C of the interval Jacobian of H.
+// from WGS84 geodetic coordinates and GMST Earth rotation.  The synthetic
+// radar measurements are bounded-noise interval boxes centred on the real ISS
+// (NORAD 25544) reference state in data/tle/sgp4_ref.json propagated under the
+// declared two-body model, with the declared range, range-rate and direction
+// cosine sigmas.  Interval arithmetic uses outward rounding at every operation.
+// A 6D interval Krawczyk operator is formed with the sigma-weighted least-squares
+// left inverse C of the interval Jacobian of H, and its contraction is measured
+// in the box-scaled infinity norm.
 //
-// If K(X) is strictly inside X then there is a unique initial state in X with
-// H(x) = y.  For the exact synthetic measurement realization y, the reference
-// state x_true lies in X.  The declared sensor sigma is checked to contain the
-// reference truth image; worst-case interval-noise-box uniqueness is not
-// claimed.  Fail-closed checks reject tampered observations.
+// If K(X, Y) is strictly inside X and the box-scaled contraction is below one,
+// then for every measurement vector y in the declared sigma box Y there is a
+// unique initial state x in X with H(x) = y.  The reference truth image is
+// checked to lie inside Y.  Fail-closed checks reject out-of-sigma and tampered
+// observations.
 //
 // Build: rustc -O --edition 2021 tools/certified_od.rs -o build/certified_od
 
+mod interval;
+use interval::Iv;
 use std::env;
 use std::fs;
 
@@ -30,6 +34,9 @@ const EPOCH_BASE_S: f64 = 11820.0;
 const EPOCHS: [f64; 8] = [0.0, 30.0, 60.0, 90.0, 120.0, 180.0, 240.0, 270.0];
 // Bit 0 = Eglin AN/FPS-85, bit 1 = Haystack Observatory, bit 2 = NASA Wallops.
 const EPOCH_MASK: [u8; 8] = [7, 7, 7, 7, 6, 6, 6, 6];
+// Initial certified-box radii in state order (x, y, z km; vx, vy, vz km/s).
+// They enclose the sigma-box Krawczyk centre residual and leave contraction < 1.
+const BOX_RADII: [f64; NSTATE] = [0.30, 0.85, 1.30, 0.0014, 0.0049, 0.0078];
 const NSTATIONS: usize = 3;
 const NSTATE: usize = 6;
 const OBS_PER_TRACK: usize = 4;
@@ -50,141 +57,6 @@ const STATION_NAMES: [&str; NSTATIONS] = ["Eglin_AN_FPS_85", "Haystack", "Wallop
 const STATION_LAT_DEG: [f64; NSTATIONS] = [30.572394, 42.6233, 37.9402];
 const STATION_LON_DEG: [f64; NSTATIONS] = [-86.214692, -71.4882, -75.4664];
 const STATION_ALT_KM: [f64; NSTATIONS] = [0.040, 0.131, 0.008];
-
-// ---------------------------------------------------------------- outward f64
-fn next_up(x: f64) -> f64 {
-    if x.is_nan() || x == f64::INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return f64::from_bits(1);
-    }
-    let bits = x.to_bits();
-    if x > 0.0 {
-        f64::from_bits(bits + 1)
-    } else {
-        f64::from_bits(bits - 1)
-    }
-}
-
-fn next_down(x: f64) -> f64 {
-    if x.is_nan() || x == f64::NEG_INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return -f64::from_bits(1);
-    }
-    let bits = x.to_bits();
-    if x > 0.0 {
-        f64::from_bits(bits - 1)
-    } else {
-        f64::from_bits(bits + 1)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Iv {
-    lo: f64,
-    hi: f64,
-}
-
-impl Iv {
-    fn point(x: f64) -> Iv {
-        assert!(x.is_finite(), "non-finite interval point");
-        Iv { lo: x, hi: x }
-    }
-    fn new(lo: f64, hi: f64) -> Iv {
-        assert!(lo.is_finite() && hi.is_finite() && lo <= hi, "bad interval");
-        Iv { lo, hi }
-    }
-    fn mid(&self) -> f64 {
-        0.5 * (self.lo + self.hi)
-    }
-    fn add(self, b: Iv) -> Iv {
-        Iv {
-            lo: next_down(self.lo + b.lo),
-            hi: next_up(self.hi + b.hi),
-        }
-    }
-    fn neg(self) -> Iv {
-        Iv {
-            lo: -self.hi,
-            hi: -self.lo,
-        }
-    }
-    fn sub(self, b: Iv) -> Iv {
-        self.add(b.neg())
-    }
-    fn mul(self, b: Iv) -> Iv {
-        let p = [
-            self.lo * b.lo,
-            self.lo * b.hi,
-            self.hi * b.lo,
-            self.hi * b.hi,
-        ];
-        let mut lo = p[0];
-        let mut hi = p[0];
-        for &v in &p[1..] {
-            if v < lo {
-                lo = v;
-            }
-            if v > hi {
-                hi = v;
-            }
-        }
-        Iv {
-            lo: next_down(lo),
-            hi: next_up(hi),
-        }
-    }
-    fn scale(self, c: f64) -> Iv {
-        self.mul(Iv::point(c))
-    }
-    fn div(self, b: Iv) -> Iv {
-        assert!(
-            b.lo > 0.0 || b.hi < 0.0,
-            "interval division by interval containing zero: [{}, {}]",
-            b.lo,
-            b.hi
-        );
-        let p = [
-            self.lo / b.lo,
-            self.lo / b.hi,
-            self.hi / b.lo,
-            self.hi / b.hi,
-        ];
-        let mut lo = p[0];
-        let mut hi = p[0];
-        for &v in &p[1..] {
-            if v < lo {
-                lo = v;
-            }
-            if v > hi {
-                hi = v;
-            }
-        }
-        Iv {
-            lo: next_down(lo),
-            hi: next_up(hi),
-        }
-    }
-    fn sqrt(self) -> Iv {
-        assert!(self.lo >= 0.0, "sqrt of negative interval");
-        Iv {
-            lo: next_down(self.lo.sqrt()),
-            hi: next_up(self.hi.sqrt()),
-        }
-    }
-    fn contains(&self, x: f64) -> bool {
-        self.lo <= x && x <= self.hi
-    }
-    fn disjoint(&self, b: &Iv) -> bool {
-        self.hi < b.lo || b.hi < self.lo
-    }
-    fn max_abs(&self) -> f64 {
-        self.lo.abs().max(self.hi.abs())
-    }
-}
 
 // ------------------------------------------------------------- interval dual
 #[derive(Clone, Copy)]
@@ -330,17 +202,11 @@ fn obs_sigma(k: usize) -> f64 {
     }
 }
 
-// Krawczyk preconditioner row scale (not a measurement sigma).  Direction
-// cosines are emphasized because range-rate strongly constrains radial velocity
-// while angles constrain the transverse state; the weights only precondition
-// the Krawczyk operator and do not change the declared sensor sigmas.
+// Measurement weights are the declared sensor sigmas (inverse-sigma row
+// scaling).  They precondition the Krawczyk operator and do not change the
+// measurement interval box.
 fn obs_weight(k: usize) -> f64 {
-    let alpha = match k % OBS_PER_TRACK {
-        0 => 1.0,
-        1 => 1.0,
-        _ => 10.0,
-    };
-    alpha / obs_sigma(k)
+    1.0 / obs_sigma(k)
 }
 
 fn radar_dual(st: &State, site: &RadarSite) -> [Dual; OBS_PER_TRACK] {
@@ -775,11 +641,14 @@ fn krawczyk(
         }
         k_box[i] = acc;
     }
+    // Box-scaled infinity norm: ||D^-1 M D||_inf with D = diag(box radii).
+    // Scaling makes the norm invariant to mixing km and km/s state units.
+    let radii: [f64; NSTATE] = std::array::from_fn(|i| 0.5 * (xbox[i].hi - xbox[i].lo));
     let mut contraction = 0.0f64;
     for i in 0..NSTATE {
         let mut row_sum = 0.0;
         for j in 0..NSTATE {
-            row_sum += mm[i][j].max_abs();
+            row_sum += mm[i][j].max_abs() * (radii[j] / radii[i]);
         }
         if row_sum > contraction {
             contraction = row_sum;
@@ -800,15 +669,14 @@ fn krawczyk(
 
 fn check_truth_in_observation_intervals(
     x_truth: &[f64; NSTATE],
-    obs: &[f64],
+    y: &[Iv],
     epoch_unix: f64,
 ) -> bool {
-    // Verify the observed radar values lie within the declared sigma of the
-    // reference truth interval image.
+    // Verify the reference truth measurement image lies inside the declared
+    // sigma box Y.
     let hm_truth = h_value(&point_interval_array(x_truth), epoch_unix);
     for k in 0..NOBS {
-        let sigma = obs_sigma(k);
-        if (obs[k] - hm_truth[k].mid()).abs() > sigma {
+        if !(hm_truth[k].lo >= y[k].lo && hm_truth[k].hi <= y[k].hi) {
             return false;
         }
     }
@@ -849,14 +717,13 @@ fn main() {
     }
     assert_eq!(truth_meas.len(), NOBS, "truth radar observation count");
 
-    // Noiseless synthetic radar measurement realization; the declared sensor
-    // sigma is verified separately against the reference truth image.
-    let mut obs: Vec<f64> = Vec::with_capacity(NOBS);
+    // Synthetic bounded-noise radar measurement box: each observable is an
+    // interval of width +/- its declared sensor sigma around the truth image.
     let mut y = Vec::with_capacity(NOBS);
     for k in 0..NOBS {
         let val = truth_meas[k];
-        obs.push(val);
-        y.push(Iv::new(val, val));
+        let sig = obs_sigma(k);
+        y.push(Iv::new(val - sig, val + sig));
     }
 
     // Certified-box initial enclosure centered at the reference truth state.
@@ -872,11 +739,9 @@ fn main() {
         }
     }
     let elevation_above_mask = min_elevation > ELEVATION_MASK_DEG;
-    let pos_r = 0.03;
-    let vel_r = 0.0008;
     let mut xbox = [Iv::point(0.0); NSTATE];
     for i in 0..NSTATE {
-        let r = if i < 3 { pos_r } else { vel_r };
+        let r = BOX_RADII[i];
         xbox[i] = Iv::new(m[i] - r, m[i] + r);
     }
 
@@ -900,7 +765,7 @@ fn main() {
 
     let kr = krawczyk(&m, &xbox, &y, &c, epoch_unix);
     let truth_in_k = (0..NSTATE).all(|i| kr.k_box[i].contains(x_truth[i]));
-    let truth_in_obs = check_truth_in_observation_intervals(&x_truth, &obs, epoch_unix);
+    let truth_in_obs = check_truth_in_observation_intervals(&x_truth, &y, epoch_unix);
 
     let mut pos_radius = 0.0f64;
     let mut vel_radius = 0.0f64;
@@ -927,8 +792,11 @@ fn main() {
     let quantized_in_box = (0..NSTATE).all(|i| kr.k_box[i].contains(xq[i]));
 
     // Negative within-sigma check: a 2-sigma range perturbation must be rejected.
-    let mut obs_out_of_sigma = obs.clone();
-    obs_out_of_sigma[0] += 2.0 * RANGE_SIGMA_KM;
+    let mut obs_out_of_sigma = y.clone();
+    obs_out_of_sigma[0] = Iv::new(
+        obs_out_of_sigma[0].lo + 2.0 * RANGE_SIGMA_KM,
+        obs_out_of_sigma[0].hi + 2.0 * RANGE_SIGMA_KM,
+    );
     let out_of_sigma_rejected = !check_truth_in_observation_intervals(&x_truth, &obs_out_of_sigma, epoch_unix);
 
     // Certified elevation mask over the whole initial enclosure: prove
@@ -979,7 +847,7 @@ fn main() {
     let inconsistent_rejected = tampered_disjoint && tampered_krawczyk_fails;
 
     println!("certified_od_model interval_krawczyk_two_body_rk4_radar_geometry");
-    println!("certified_od_measurement noiseless_synthetic_radar_geometry_point_realization");
+    println!("certified_od_measurement synthetic_radar_geometry_bounded_noise_interval_box");
     println!("certified_od_observable topocentric_range_range_rate_enu_direction_cosines");
     println!("certified_od_radar_geometry wgs84_gmst_eci_station_velocity");
     println!("certified_od_radar_sites {NSTATIONS}");
@@ -1010,6 +878,7 @@ fn main() {
     println!("certified_od_obs_within_declared_sigma {}", if truth_in_obs { 1 } else { 0 });
     println!("certified_od_out_of_sigma_rejected {}", if out_of_sigma_rejected { 1 } else { 0 });
     println!("certified_od_krawczyk_inclusion {}", if kr.inclusion { 1 } else { 0 });
+    println!("certified_od_contraction_metric box_scaled_inf_norm");
     println!("certified_od_contraction_factor {:.12}", kr.contraction);
     println!("certified_od_truth_in_box {}", if truth_in_k { 1 } else { 0 });
 

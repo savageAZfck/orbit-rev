@@ -46,6 +46,8 @@
 //
 // Build: rustc -O --edition 2021 tools/kessler_equilibrium.rs -o build/kessler_equilibrium
 
+mod interval;
+use interval::{next_down as dn, next_up as up, Iv};
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
@@ -62,143 +64,6 @@ const YIELD_LO: f64 = 1000.0;
 const YIELD_HI: f64 = 3000.0;
 const DIAMETER_LO_M: f64 = 0.10;
 const DIAMETER_HI_M: f64 = 0.40;
-
-fn dn(x: f64) -> f64 {
-    if x.is_finite() {
-        x.next_down()
-    } else {
-        x
-    }
-}
-
-fn up(x: f64) -> f64 {
-    if x.is_finite() {
-        x.next_up()
-    } else {
-        x
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Iv {
-    lo: f64,
-    hi: f64,
-}
-
-impl Iv {
-    fn new(lo: f64, hi: f64) -> Self {
-        Iv { lo, hi }
-    }
-    fn zero() -> Self {
-        Iv { lo: 0.0, hi: 0.0 }
-    }
-    fn one() -> Self {
-        Iv { lo: 1.0, hi: 1.0 }
-    }
-    fn exact(x: f64) -> Self {
-        Iv { lo: x, hi: x }
-    }
-    fn from_decimal(s: &str) -> Result<Self, String> {
-        let x: f64 = s
-            .trim()
-            .parse()
-            .map_err(|e| format!("invalid decimal '{s}': {e}"))?;
-        if !x.is_finite() {
-            return Err(format!("non-finite decimal '{s}'"));
-        }
-        Ok(Iv {
-            lo: dn(x),
-            hi: up(x),
-        })
-    }
-    fn mid(self) -> f64 {
-        self.lo + (self.hi - self.lo) * 0.5
-    }
-    fn ok(self) -> bool {
-        self.lo.is_finite() && self.hi.is_finite() && self.lo <= self.hi
-    }
-    fn add(self, o: Iv) -> Iv {
-        let lo_raw = self.lo + o.lo;
-        let hi_raw = self.hi + o.hi;
-        let lo = if lo_raw == 0.0 { 0.0 } else { dn(lo_raw) };
-        let hi = if hi_raw == 0.0 { 0.0 } else { up(hi_raw) };
-        Iv { lo, hi }
-    }
-    fn sub(self, o: Iv) -> Iv {
-        let lo_raw = self.lo - o.hi;
-        let hi_raw = self.hi - o.lo;
-        let lo = if lo_raw == 0.0 { 0.0 } else { dn(lo_raw) };
-        let hi = if hi_raw == 0.0 { 0.0 } else { up(hi_raw) };
-        Iv { lo, hi }
-    }
-    fn mul(self, o: Iv) -> Iv {
-        if !self.ok() || !o.ok() {
-            return Iv::new(f64::NAN, f64::NAN);
-        }
-        let cands = [
-            self.lo * o.lo,
-            self.lo * o.hi,
-            self.hi * o.lo,
-            self.hi * o.hi,
-        ];
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for c in cands {
-            if c < lo {
-                lo = c;
-            }
-            if c > hi {
-                hi = c;
-            }
-        }
-        Iv {
-            lo: if lo == 0.0 { 0.0 } else { dn(lo) },
-            hi: if hi == 0.0 { 0.0 } else { up(hi) },
-        }
-    }
-    fn div(self, o: Iv) -> Iv {
-        if !self.ok() || !o.ok() || o.lo <= 0.0 || o.hi <= 0.0 {
-            return Iv::new(f64::NAN, f64::NAN);
-        }
-        let cands = [
-            self.lo / o.lo,
-            self.lo / o.hi,
-            self.hi / o.lo,
-            self.hi / o.hi,
-        ];
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for c in cands {
-            if c < lo {
-                lo = c;
-            }
-            if c > hi {
-                hi = c;
-            }
-        }
-        Iv {
-            lo: if lo == 0.0 { 0.0 } else { dn(lo) },
-            hi: if hi == 0.0 { 0.0 } else { up(hi) },
-        }
-    }
-    fn mul_nonneg_lo(self, o: Iv) -> f64 {
-        // Both operands are guaranteed nonnegative; one-sided outward rounding.
-        let a = if self.lo <= 0.0 { 0.0 } else { dn(self.lo) };
-        let b = if o.lo <= 0.0 { 0.0 } else { dn(o.lo) };
-        let prod = a * b;
-        if prod <= 0.0 {
-            0.0
-        } else {
-            dn(prod)
-        }
-    }
-    fn mul_nonneg_hi(self, o: Iv) -> f64 {
-        if self.hi <= 0.0 || o.hi <= 0.0 {
-            return 0.0;
-        }
-        up(up(self.hi) * up(o.hi))
-    }
-}
 
 fn pi_iv() -> Iv {
     Iv {
@@ -415,7 +280,7 @@ fn mean_speed_interval(shell: &[&Sat], h_mid: f64) -> Iv {
         4.0 * vc / PI
     };
     if !v.is_finite() || v <= 0.0 {
-        return Iv::new(f64::NAN, f64::NAN);
+                    return Iv::nan();
     }
     let lo_fac = Iv::from_decimal(&format!("{:.3}", 1.0 - VELOCITY_REL_UNCERTAINTY)).unwrap();
     let hi_fac = Iv::from_decimal(&format!("{:.3}", 1.0 + VELOCITY_REL_UNCERTAINTY)).unwrap();

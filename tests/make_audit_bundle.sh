@@ -9,7 +9,7 @@ cp src/*.cy "$OUT/src/"
 cp tools/hifi_orbit.rs tools/fmm_catalog.rs tools/crash_model.rs \
   tools/certified_fe.rs tools/certified_od.rs tools/certified_fmm.rs \
   tools/kessler_equilibrium.rs tools/certified_avoidance.rs \
-  tools/malicious_screen.rs tools/catalog_shards.rs tools/sha256.rs "$OUT/tools/"
+  tools/malicious_screen.rs tools/catalog_shards.rs tools/sha256.rs tools/interval.rs "$OUT/tools/"
 cp -R tools/orekit_validate "$OUT/tools/"
 cp -R data/egm data/tle data/cdm data/sw data/catalog data/debris_catalog data/orekit "$OUT/data/"
 cp README.md NASA_EVALUATION.md "$OUT/" 2>/dev/null || true
@@ -34,6 +34,7 @@ This directory contains deterministic verification artifacts:
   tools/    operational Rust engines: hifi_orbit, fmm_catalog, crash_model,
             certified_fe, certified_od, certified_fmm, kessler_equilibrium,
             certified_avoidance, malicious_screen, catalog_shards, sha256;
+            shared outward-rounded interval arithmetic (interval.rs);
             Orekit validation harness (tools/orekit_validate)
   data/     EGM96 36x36 coefficients, NRLMSISE-00 pure-Rust source + NOAA
             space weather, real CelesTrak 14,577-object catalog snapshots,

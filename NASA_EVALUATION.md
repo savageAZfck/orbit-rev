@@ -72,11 +72,13 @@ evaluated, how each claim is checked, and where the inputs come from.
      ground-radar geometry (Eglin AN/FPS-85, Haystack, NASA Wallops; WGS84
      stations, GMST rotation, topocentric range/range-rate and east/north
      direction cosines, 20 tracks / 80 observables, 10° elevation mask);
-     contraction `0.760362096972`, position radius `0.000763 km`, velocity
-     radius `0.00000927 km/s`, truth-in-box, tampered observations rejected.
-     Scope: noiseless synthetic realizations of the declared radar-geometry
-     two-body model; uniqueness is certified for the exact realization, while
-     declared sensor sigmas are checked to contain the truth image.
+     bounded-noise interval box at the declared sigmas, box-scaled contraction
+     `0.313941635553`, position radius `1.096344 km`, velocity radius
+     `0.00705602 km/s`, truth-in-box, out-of-sigma and tampered observations
+     rejected. Scope: synthetic bounded-noise measurement boxes around the
+     declared radar-geometry two-body model; existence and uniqueness are
+     certified for every measurement in the declared sigma box, not for
+     recorded radar tracks.
    - `tools/certified_fmm.rs`: interval octree multipole treecode with rigorous
      remainder `M*rho^3*(4-3*rho)/(1-rho)^2/R^2`; all 512 moderate targets + 32
      sampled targets of 50,000-object LEO shell vs exact interval direct sum;
@@ -119,7 +121,7 @@ evaluated, how each claim is checked, and where the inputs come from.
 | MASTER-8 reference shell flux, 800±50 km | 4.319465e-5 m⁻² yr⁻¹ | 72-shell MASTER-8 profile |
 | CRASH clock, 10k sats × 10 m² at 800±50 km | 0.2315 years | `tools/crash_model.rs` |
 | Zero-float certified FE Pc, synthetic case | `[26241.281866210, 26241.281866211]` ppm | `tools/certified_fe.rs` |
-| Certified Krawczyk OD contraction (ISS, real radar geometry) | `0.760362096972` | `tools/certified_od.rs` |
+| Certified Krawczyk OD contraction (ISS, real radar geometry, sigma noise box) | `0.313941635553` | `tools/certified_od.rs` + `tools/interval.rs` |
 | Certified FMM rigorous error upper (50k sample) | `1.240001936e-3` | `tools/certified_fmm.rs` |
 | Kessler spectral radius bracket (growth certified) | `[1.000414094779, 1.021977824830]` | `tools/kessler_equilibrium.rs` |
 | Kessler collapse-year bracket (10× threshold) | `[147, 7869]` | `tools/kessler_equilibrium.rs` |
@@ -161,13 +163,14 @@ offline proof compare against Orekit without downloading Java.
   a structural Verilog/ANE netlist.
 - Certified OD observations use real ground-radar station geometry (WGS84
   stations, GMST rotation, topocentric range/range-rate and east/north
-  direction cosines) and are noiseless synthetic realizations generated from
-  the real ISS state under the declared discrete two-body RK4 model. The
-  Krawczyk inclusion certifies uniqueness for the exact measurement
-  realization; declared sensor sigmas are checked to contain the truth image,
-  a 2-sigma perturbation is rejected, and the 10° elevation mask is
-  interval-certified over the whole initial box. Worst-case interval-noise-box
-  uniqueness is not claimed, and recorded radar tracks are not claimed. Certified FMM is an interval multipole
+  direction cosines) and are synthetic bounded-noise measurement boxes at the
+  declared sigmas around the real ISS state under the declared discrete
+  two-body RK4 model. The Krawczyk inclusion with box-scaled contraction
+  certifies existence and uniqueness of the state for every measurement in the
+  declared sigma box; the truth image is checked inside that box, a 2-sigma
+  perturbation and tampered observations are rejected, and the 10° elevation
+  mask is interval-certified over the whole initial box. Recorded radar tracks
+  are not claimed. Certified FMM is an interval multipole
   treecode with rigorous truncation remainder, not a cell-to-cell
   local-expansion FMM. The Kessler equilibrium operator is a linearized yearly
   transport model with declared calibration intervals, not a fitted full
