@@ -1,4 +1,4 @@
-# Real CelesTrak TLE debris catalog snapshot
+# Real CelesTrak TLE debris-cloud snapshot
 
 Downloaded from CelesTrak GP data (`https://celestrak.org/NORAD/elements/gp.php`)
 on 2026-12-18 UTC, format TLE (CRLF line endings):
@@ -10,14 +10,11 @@ on 2026-12-18 UTC, format TLE (CRLF line endings):
 | `tle_iridium-33-debris.txt` | `GROUP=iridium-33-debris` | 108 |
 | `tle_fengyun-1c-debris.txt` | `GROUP=fengyun-1c-debris` | 1,993 |
 
-Total: 2,693 tracked objects from three real breakup clouds plus the
-stations sample. `tools/crash_model.rs` parses these TLEs directly, derives
-each object's real osculating semi-major altitude and velocity vector at
-epoch, and builds altitude-shell spatial densities and mean relative speeds.
-
-Calibration reference (for the >10 cm population): ESA Space Environment
-Report Issue 10 / MASTER-8 reference population, 1 February 2026:
-68,450 objects > 10 cm in orbit (including about 11,300 active payloads).
-The tracked catalog is a partial sample, so the derived spatial density is
-scaled by 68,450 / 2,693 = 25.42. This is a population-scale calibration, not
-an altitude-resolved ORDEM/MASTER fit; see the `calibration_note` receipt.
+The full multi-group catalog (Starlink, OneWeb, GEO, navigation, weather,
+stations and breakup clouds; 14,577 unique objects) lives in
+`../catalog/`. `tools/crash_model.rs` parses both directories, deduplicates
+by NORAD catalog number, and fits 25 km altitude shells shell-by-shell to
+the ESA MASTER-8 2026-02-01 >10 cm spatial-density profile digitized in
+`../catalog/master8_2026_gt10cm_density.csv` (see `../catalog/README.md`
+for provenance and the digitization calibration). This replaces the earlier
+single population-scale factor with an altitude-resolved calibration.

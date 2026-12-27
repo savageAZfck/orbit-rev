@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+source "$(dirname "$0")/lib.sh"
+echo "== prove_kessler_equilibrium =="
+[ -x "$ROOT/build/kessler_equilibrium" ] || rustc -O --edition 2021 "$ROOT/tools/kessler_equilibrium.rs" -o "$ROOT/build/kessler_equilibrium"
+"$ROOT/build/kessler_equilibrium" > "$ART/logs/kessler_equilibrium.log" 2>&1 || fail "kessler_equilibrium failed"
+log="$ART/logs/kessler_equilibrium.log"
+assert_line "$log" "kessler_model validated_master8_interval_transport"
+assert_line "$log" "kessler_master8_points 72"
+assert_line "$log" "kessler_catalog_objects 14577"
+assert_line "$log" "kessler_shells 72"
+assert_line "$log" "kessler_shell_step_km 25.0"
+assert_line "$log" "kessler_density_uncertainty_pct 2"
+assert_line "$log" "kessler_velocity_uncertainty_pct 1"
+assert_line "$log" "kessler_yield_interval 1000 3000"
+assert_line "$log" "kessler_coupling_same 0.70"
+assert_line "$log" "kessler_coupling_adjacent 0.15"
+assert_line "$log" "kessler_collatz_positive_vector 1"
+assert_line "$log" "kessler_growth_certified 1"
+assert_line "$log" "kessler_decay_certified 0"
+assert_line "$log" "kessler_decay_scenario_decay_certified 1"
+assert_line "$log" "kessler_perturbed_decision undecided"
+assert_line "$log" "kessler_perturbed_straddle_rejected 1"
+assert_line "$log" "kessler_result ok"
+
+val() { awk -v k="$1" '$1 == k {print $2; exit}' "$log"; }
+rho_lo="$(val kessler_rho_lo)"
+rho_hi="$(val kessler_rho_hi)"
+[ -n "$rho_lo" ] && [ -n "$rho_hi" ] || fail "missing rho bounds"
+awk -v lo="$rho_lo" -v hi="$rho_hi" 'BEGIN{exit !(lo > 1.0 && lo <= hi && hi < 2.0)}' \
+  || fail "rho bracket invalid or not growth: [$rho_lo, $rho_hi]"
+cy_lo="$(val kessler_collapse_year_lo)"
+cy_hi="$(val kessler_collapse_year_hi)"
+[ -n "$cy_lo" ] && [ -n "$cy_hi" ] || fail "missing collapse-year bounds"
+awk -v lo="$cy_lo" -v hi="$cy_hi" 'BEGIN{exit !(lo >= 0 && hi > 0 && lo <= hi)}' \
+  || fail "collapse-year bracket invalid: [$cy_lo, $cy_hi]"
+pop_lo="$(val kessler_initial_population_lo)"
+pop_hi="$(val kessler_initial_population_hi)"
+awk -v lo="$pop_lo" -v hi="$pop_hi" 'BEGIN{exit !(lo > 0 && lo <= hi)}' \
+  || fail "initial population envelope invalid: [$pop_lo, $pop_hi]"
+d_lo="$(val kessler_decay_scenario_rho_lo)"
+d_hi="$(val kessler_decay_scenario_rho_hi)"
+awk -v lo="$d_lo" -v hi="$d_hi" 'BEGIN{exit !(lo <= hi && hi < 1.0)}' \
+  || fail "decay scenario not certified: [$d_lo, $d_hi]"
+q_lo="$(val kessler_perturbed_rho_lo)"
+q_hi="$(val kessler_perturbed_rho_hi)"
+awk -v lo="$q_lo" -v hi="$q_hi" 'BEGIN{exit !(lo < 1.0 && hi > 1.0 && lo <= hi)}' \
+  || fail "perturbed scenario did not straddle 1: [$q_lo, $q_hi]"
+sig_lo="$(awk '/^kessler_sigma_interval_m2 /{print $2}' "$log")"
+sig_hi="$(awk '/^kessler_sigma_interval_m2 /{print $3}' "$log")"
+awk -v lo="$sig_lo" -v hi="$sig_hi" 'BEGIN{exit !(lo > 0 && lo <= hi)}' \
+  || fail "cross-section interval invalid: [$sig_lo, $sig_hi]"
+echo "PASS validated Kessler equilibrium: 14,577 real catalog objects, 72 MASTER-8 shells, rho=[$rho_lo,$rho_hi] (growth certified), collapse years in [$cy_lo,$cy_hi], decay sanity rho_hi=$d_hi, perturbed straddle [$q_lo,$q_hi] rejected"
+echo "== prove_kessler_equilibrium PASS =="

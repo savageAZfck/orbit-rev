@@ -6,8 +6,13 @@ OUT="artifacts/audit"
 rm -rf "$OUT"
 mkdir -p "$OUT/verilog" "$OUT/certs" "$OUT/logs" "$OUT/src" "$OUT/vectors" "$OUT/expected" "$OUT/tools" "$OUT/data"
 cp src/*.cy "$OUT/src/"
-cp tools/hifi_orbit.rs tools/fmm_catalog.rs tools/crash_model.rs "$OUT/tools/"
-cp -R data/egm data/tle data/cdm data/debris_catalog "$OUT/data/"
+cp tools/hifi_orbit.rs tools/fmm_catalog.rs tools/crash_model.rs \
+  tools/certified_fe.rs tools/certified_od.rs tools/certified_fmm.rs \
+  tools/kessler_equilibrium.rs tools/certified_avoidance.rs \
+  tools/malicious_screen.rs tools/catalog_shards.rs tools/sha256.rs "$OUT/tools/"
+cp -R tools/orekit_validate "$OUT/tools/"
+cp -R data/egm data/tle data/cdm data/sw data/catalog data/debris_catalog data/orekit "$OUT/data/"
+cp README.md NASA_EVALUATION.md "$OUT/" 2>/dev/null || true
 cp examples/*.vec "$OUT/vectors/"
 cp artifacts/verilog/*.net.json artifacts/verilog/*.adi.json artifacts/verilog/*.v "$OUT/verilog/"
 cp artifacts/certs/*.json "$OUT/certs/"
@@ -26,9 +31,14 @@ This directory contains deterministic verification artifacts:
   certs/    Landauer energy certificates (garbage_bits_max 0)
   logs/     proof, ANE parity and operational-engine receipts
   expected/ expected Verilog simulator output for each netlist/vector pair
-  tools/    operational Rust engines: hifi_orbit, fmm_catalog, crash_model
-  data/     EGM96 coefficients, real CelesTrak TLEs/SGP4 reference, NASA CARA
-            CDM extract, and real debris-cloud TLE catalog with provenance
+  tools/    operational Rust engines: hifi_orbit, fmm_catalog, crash_model,
+            certified_fe, certified_od, certified_fmm, kessler_equilibrium,
+            certified_avoidance, malicious_screen, catalog_shards, sha256;
+            Orekit validation harness (tools/orekit_validate)
+  data/     EGM96 36x36 coefficients, NRLMSISE-00 pure-Rust source + NOAA
+            space weather, real CelesTrak 14,577-object catalog snapshots,
+            SGP4 reference states, CCSDS NASA CARA CDM, MASTER-8 72-shell
+            profile, and Orekit 12.1.2 reference states
 
 External verification requires only Rust (to build tools/verilog_export) and
 standard Unix tools. It does NOT require coyote-apple, mil_infer or an ANE.

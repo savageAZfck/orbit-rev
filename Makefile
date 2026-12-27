@@ -9,6 +9,8 @@ endif
 .PHONY: all build gen fonts demo demo_hq prove prove_orbit prove_debris_rewind prove_orbit_revtrain \
         prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog \
         prove_demo prove_demo_hq prove_quantization_bounds prove_operational \
+        prove_certified_fe prove_certified_od prove_certified_fmm prove_kessler_equilibrium \
+        prove_certified_avoidance prove_orbit_j2_drag prove_malicious_screen prove_catalog_shards \
         build_ops audit_bundle verify_audit clean
 
 all: prove
@@ -28,6 +30,13 @@ build_ops: build
 	rustc -O --edition 2021 tools/hifi_orbit.rs -o build/hifi_orbit
 	rustc -O --edition 2021 tools/fmm_catalog.rs -o build/fmm_catalog
 	rustc -O --edition 2021 tools/crash_model.rs -o build/crash_model
+	rustc -O --edition 2021 tools/certified_fe.rs -o build/certified_fe
+	rustc -O --edition 2021 tools/certified_od.rs -o build/certified_od
+	rustc -O --edition 2021 tools/certified_fmm.rs -o build/certified_fmm
+	rustc -O --edition 2021 tools/kessler_equilibrium.rs -o build/kessler_equilibrium
+	rustc -O --edition 2021 tools/certified_avoidance.rs -o build/certified_avoidance
+	rustc -O --edition 2021 tools/malicious_screen.rs -o build/malicious_screen
+	rustc -O --edition 2021 tools/catalog_shards.rs -o build/catalog_shards
 
 gen: build
 	./build/gen_orbit "$(ROOT)" > /dev/null
@@ -86,7 +95,31 @@ verify_audit: build
 prove_operational: build_ops
 	bash tests/prove_operational.sh
 
-prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_quantization_bounds prove_operational prove_demo_hq demo
+prove_certified_fe: build_ops
+	bash tests/prove_certified_fe.sh
+
+prove_certified_od: build_ops
+	bash tests/prove_certified_od.sh
+
+prove_certified_fmm: build_ops
+	bash tests/prove_certified_fmm.sh
+
+prove_kessler_equilibrium: build_ops
+	bash tests/prove_kessler_equilibrium.sh
+
+prove_certified_avoidance: build_ops
+	bash tests/prove_certified_avoidance.sh
+
+prove_orbit_j2_drag: build_ops
+	COYOTE="$(COYOTE)" bash tests/prove_orbit_j2_drag.sh
+
+prove_malicious_screen: build_ops
+	COYOTE="$(COYOTE)" bash tests/prove_malicious_screen.sh
+
+prove_catalog_shards: build_ops
+	bash tests/prove_catalog_shards.sh
+
+prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_quantization_bounds prove_operational prove_certified_fe prove_certified_od prove_certified_fmm prove_kessler_equilibrium prove_certified_avoidance prove_orbit_j2_drag prove_malicious_screen prove_catalog_shards prove_demo_hq prove_demo
 	@echo "ALL ORBIT-REV HARNESSES PASS"
 
 clean:

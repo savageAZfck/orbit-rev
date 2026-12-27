@@ -23,7 +23,7 @@ use std::path::Path;
 use std::time::Instant;
 
 const THETA: f64 = 0.5;
-const MAC_FACTOR: f64 = 3.0; // dist > MAC_FACTOR * (rad_s + rad_t)
+const MAC_FACTOR: f64 = 4.0; // dist > MAC_FACTOR * (rad_s + rad_t)
 const LEAF_MAX: usize = 32;
 const MAX_DEPTH: usize = 14;
 const PI: f64 = std::f64::consts::PI;
@@ -63,6 +63,18 @@ fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 fn norm3(a: [f64; 3]) -> f64 {
     (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 impl Cell {
@@ -374,19 +386,19 @@ fn fmm_accel(pos: &[[f64; 3]], mass: &[f64]) -> (Vec<[f64; 3]>, usize, usize) {
     let mut idx: Vec<usize> = (0..n).collect();
     let mut cells: Vec<Cell> = Vec::new();
     build_tree(&mut idx, pos, mass, center, half, 0, &mut cells);
-    let mut acc = vec![[0.0f64; 3]; n];
     let mut leaves = Vec::new();
     for (id, c) in cells.iter().enumerate() {
-        if c.children.iter().all(|x| x.is_none()) {
+        if c.children.iter().all(|x| x.is_none()) && !c.particles.is_empty() {
             leaves.push(id);
         }
     }
-    for &tgt in &leaves {
+    let eval_leaf = |tgt: usize, out: &mut [[f64; 3]]| {
         let t = &cells[tgt];
         let mut le = Local::default();
         le.center = t.com;
-        traverse(0, tgt, &cells, pos, mass, &mut acc, &mut le);
-        // Evaluate local Taylor expansion: a(x) = a0 + J * (x - center).
+        traverse(0, tgt, &cells, pos, mass, out, &mut le);
+        // Evaluate local Taylor expansion: a(x) = a0 + J * (x - center)
+        // + 1/2 (x-center)^T H (x-center).
         for &i in &t.particles {
             let dx = pos[i][0] - le.center[0];
             let dy = pos[i][1] - le.center[1];
@@ -402,7 +414,66 @@ fn fmm_accel(pos: &[[f64; 3]], mass: &[f64]) -> (Vec<[f64; 3]>, usize, usize) {
                         v += 0.5 * le.hess[row][a][b] * dd[a] * dd[b];
                     }
                 }
-                acc[i][row] += v;
+                out[i][row] += v;
+            }
+        }
+    };
+    let mut acc = vec![[0.0f64; 3]; n];
+    let nthreads = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1)
+        .min(leaves.len().max(1));
+    if n < 2048 || nthreads <= 1 {
+        for &tgt in &leaves {
+            eval_leaf(tgt, &mut acc);
+        }
+    } else {
+        // Each target leaf owns a disjoint set of target particles, so
+        // parallel leaf evaluation is deterministic when partials are merged
+        // in chunk order.
+        let chunk = (leaves.len() + nthreads - 1) / nthreads;
+        let partials: Vec<Vec<[f64; 3]>> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for chunk_leaves in leaves.chunks(chunk) {
+                let cells_ref = &cells;
+                let pos_ref = pos;
+                let mass_ref = mass;
+                handles.push(scope.spawn(move || {
+                    let mut local = vec![[0.0f64; 3]; n];
+                    for &tgt in chunk_leaves {
+                        let t = &cells_ref[tgt];
+                        let mut le = Local::default();
+                        le.center = t.com;
+                        traverse(0, tgt, cells_ref, pos_ref, mass_ref, &mut local, &mut le);
+                        for &i in &t.particles {
+                            let dx = pos_ref[i][0] - le.center[0];
+                            let dy = pos_ref[i][1] - le.center[1];
+                            let dz = pos_ref[i][2] - le.center[2];
+                            let dd = [dx, dy, dz];
+                            for row in 0..3 {
+                                let mut v = le.a0[row]
+                                    + le.jac[row][0] * dx
+                                    + le.jac[row][1] * dy
+                                    + le.jac[row][2] * dz;
+                                for a in 0..3 {
+                                    for b in 0..3 {
+                                        v += 0.5 * le.hess[row][a][b] * dd[a] * dd[b];
+                                    }
+                                }
+                                local[i][row] += v;
+                            }
+                        }
+                    }
+                    local
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for part in partials {
+            for i in 0..n {
+                acc[i][0] += part[i][0];
+                acc[i][1] += part[i][1];
+                acc[i][2] += part[i][2];
             }
         }
     }
@@ -691,11 +762,17 @@ fn foster_estes_pc(
     }
 }
 
-fn parse_tle_positions(dir: &str) -> Vec<[f64; 3]> {
-    let mut out = Vec::new();
+#[derive(Clone)]
+struct CatalogObj {
+    satnum: String,
+    name: String,
+    pos: [f64; 3],
+}
+
+fn parse_tle_dir(dir: &str, out: &mut Vec<CatalogObj>) -> bool {
     let rd = match fs::read_dir(Path::new(dir)) {
         Ok(r) => r,
-        Err(_) => return out,
+        Err(_) => return false,
     };
     for ent in rd.flatten() {
         let path = ent.path();
@@ -710,7 +787,13 @@ fn parse_tle_positions(dir: &str) -> Vec<[f64; 3]> {
         let mut i = 0;
         while i + 1 < lines.len() {
             if lines[i].starts_with("1 ") && lines[i + 1].starts_with("2 ") {
+                let l1 = lines[i];
                 let l2 = lines[i + 1];
+                let mut name = String::new();
+                if i > 0 && !lines[i - 1].starts_with("2 ") && !lines[i - 1].starts_with("1 ") {
+                    name = lines[i - 1].trim().to_string();
+                }
+                let satnum = if l1.len() >= 7 { l1[2..7].trim().to_string() } else { String::new() };
                 let b = l2.as_bytes();
                 if b.len() >= 63 {
                     let inc: f64 = l2[8..16].trim().parse().unwrap_or(-1.0);
@@ -731,7 +814,11 @@ fn parse_tle_positions(dir: &str) -> Vec<[f64; 3]> {
                             argp.to_radians(),
                             m0.to_radians(),
                         );
-                        out.push(p);
+                        out.push(CatalogObj {
+                            satnum,
+                            name,
+                            pos: p,
+                        });
                     }
                 }
                 i += 2;
@@ -740,7 +827,7 @@ fn parse_tle_positions(dir: &str) -> Vec<[f64; 3]> {
             }
         }
     }
-    out
+    true
 }
 
 fn main() {
@@ -751,7 +838,7 @@ fn main() {
     println!("fmm_mac_factor {:.2}", MAC_FACTOR);
     println!("fmm_leaf_max {}", LEAF_MAX);
 
-    let valid_ns: &[usize] = if self_test { &[256] } else { &[256, 512, 1024] };
+    let valid_ns: &[usize] = if self_test { &[256] } else { &[256, 512, 1024, 4096] };
     let mut best_rms = 0.0;
     let mut best_max = 0.0;
     let mut fmm_ms_1024 = 0.0;
@@ -806,7 +893,34 @@ fn main() {
     println!("catalog_fmm_time_ms {:.3}", cat_fmm_ms);
     println!("catalog_fmm_mean_accel {:.6e}", acc_norm / (catalog_n as f64));
     if catalog_n == 25000 {
+        println!("fmm_threads {}", std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1));
         println!("fmm_speedup_25k_est {:.2}", direct_est_25k / cat_fmm_ms.max(1e-9));
+        // Actually measure the direct O(N^2) reference at 25k and 50k so the
+        // reported speedup is measured, not extrapolated.
+        let t_d25 = Instant::now();
+        let _d25 = direct_accel(&pos, &vec![1.0; catalog_n]);
+        let direct_25k_ms = t_d25.elapsed().as_secs_f64() * 1e3;
+        println!("fmm_direct_25k_ms_measured {:.1}", direct_25k_ms);
+        println!("fmm_speedup_25k_measured {:.2}", direct_25k_ms / cat_fmm_ms.max(1e-9));
+        let n50 = 50000usize;
+        let (pos50, _vel50) = generate_catalog(n50);
+        let t50 = Instant::now();
+        let (acc50, cells50, levels50) = fmm_accel(&pos50, &vec![1.0; n50]);
+        let fmm50_ms = t50.elapsed().as_secs_f64() * 1e3;
+        let t_d50 = Instant::now();
+        let _d50 = direct_accel(&pos50, &vec![1.0; n50]);
+        let direct50_ms = t_d50.elapsed().as_secs_f64() * 1e3;
+        let norm50: f64 = acc50
+            .iter()
+            .map(|a| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt())
+            .sum::<f64>();
+        println!("catalog_objects_50k {}", n50);
+        println!("fmm_50k_cells {}", cells50);
+        println!("fmm_50k_levels {}", levels50);
+        println!("fmm_50k_ms {:.3}", fmm50_ms);
+        println!("fmm_direct_50k_ms_measured {:.1}", direct50_ms);
+        println!("fmm_speedup_50k_measured {:.2}", direct50_ms / fmm50_ms.max(1e-9));
+        println!("fmm_50k_mean_accel {:.6e}", norm50 / (n50 as f64));
     }
 
     let threshold_km = 50.0f64;
@@ -882,21 +996,84 @@ fn main() {
     };
     let _ = top_ppm;
 
-    // Optional real TLE catalog screening if data files exist.
-    let tle_dirs = ["data/debris_catalog"];
-    let mut real_pos = Vec::new();
+    // Real TLE catalog screening: scan data/catalog, data/debris_catalog and
+    // data/tle, deduplicate by NORAD satnum so copies in multiple directories
+    // cannot produce duplicate/self pairs.
+    let tle_dirs = ["data/catalog", "data/debris_catalog", "data/tle"];
+    let mut raw_objs = Vec::new();
+    let mut dirs_used = Vec::new();
     for d in tle_dirs {
-        real_pos.extend(parse_tle_positions(d));
+        let before = raw_objs.len();
+        if parse_tle_dir(d, &mut raw_objs) {
+            dirs_used.push(format!("{}({})", d, raw_objs.len().saturating_sub(before)));
+        }
     }
-    if !real_pos.is_empty() {
+    if !raw_objs.is_empty() {
+        let raw_count = raw_objs.len();
+        let mut seen: HashMap<String, ()> = HashMap::new();
+        let mut objs: Vec<CatalogObj> = Vec::with_capacity(raw_count);
+        let mut duplicates = 0usize;
+        for o in raw_objs {
+            if !o.satnum.is_empty() {
+                if seen.contains_key(&o.satnum) {
+                    duplicates += 1;
+                    continue;
+                }
+                seen.insert(o.satnum.clone(), ());
+            }
+            objs.push(o);
+        }
+        let real_pos: Vec<[f64; 3]> = objs.iter().map(|o| o.pos).collect();
         let mut real_pairs = spatial_screen(&real_pos, 50.0);
         real_pairs.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
-        println!("real_catalog_source data_debris_catalog_debris_catalog_stations");
+        println!("real_catalog_source {}", dirs_used.join("+"));
+        println!("real_catalog_raw_tles {}", raw_count);
+        println!("real_catalog_duplicates_skipped {}", duplicates);
         println!("real_catalog_objects {}", real_pos.len());
         println!("real_catalog_close_pairs_50km {}", real_pairs.len());
-        if let Some(&(_, _, d)) = real_pairs.first() {
-            println!("real_catalog_min_miss_km {:.4}", d);
+        if let Some(&(i, j, d)) = real_pairs.first() {
+            println!("real_catalog_min_miss_km {:.6}", d);
+            println!(
+                "real_catalog_min_miss_pair sat{} {} / sat{} {} indices {} {}",
+                objs[i].satnum, objs[i].name, objs[j].satnum, objs[j].name, i, j
+            );
+            // Full 2D Foster-Estes P_c for the closest real pair using the same
+            // documented 8 km along-track / 2 km cross-track covariance model.
+            let rel = sub3(real_pos[j], real_pos[i]);
+            let sigma_along_m = 8000.0;
+            let sigma_cross_m = 2000.0;
+            // Project onto an arbitrary orthogonal basis of the encounter plane
+            // (relative velocity direction is unavailable from mean elements here).
+            let rn = norm3(rel).max(1e-9);
+            let rhat = [rel[0] / rn, rel[1] / rn, rel[2] / rn];
+            let tmp = if rhat[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+            let e1 = cross(rhat, tmp);
+            let e1n = norm3(e1).max(1e-9);
+            let e1 = [e1[0] / e1n, e1[1] / e1n, e1[2] / e1n];
+            let e2 = cross(rhat, e1);
+            let mx = dot(e1, rel) * 1000.0;
+            let my = dot(e2, rel) * 1000.0;
+            let pc_real = foster_estes_pc(
+                mx,
+                my,
+                sigma_along_m * sigma_along_m,
+                sigma_cross_m * sigma_cross_m,
+                0.0,
+                5.0,
+            );
+            println!("fe_pc_real_top_ppm {:.6}", pc_real * 1e6);
         }
+        // Verify the real-catalog spatial hash against brute force on a subset.
+        let sub_n = real_pos.len().min(2000);
+        let sub: Vec<[f64; 3]> = real_pos[..sub_n].to_vec();
+        let brute = brute_pairs(&sub, 300.0);
+        let hashv = spatial_screen(&sub, 300.0);
+        let mut bs: Vec<(usize, usize)> = brute.iter().map(|(i, j, _)| (*i, *j)).collect();
+        let mut hs: Vec<(usize, usize)> = hashv.iter().map(|(i, j, _)| (*i, *j)).collect();
+        bs.sort();
+        hs.sort();
+        println!("real_catalog_bruteforce_checked {}", sub_n);
+        println!("real_catalog_hash_matches_bruteforce {}", if bs == hs { 1 } else { 0 });
     } else {
         println!("real_catalog_source unavailable");
         println!("real_catalog_objects 0");

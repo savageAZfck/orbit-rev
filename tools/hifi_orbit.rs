@@ -2,9 +2,11 @@
 // Std only. Compiles with: rustc -O --edition 2021 tools/hifi_orbit.rs -o build/hifi_orbit
 //
 // Force model: Cowell numerical propagation in ECI/J2000 (km, s):
-//   - full EGM96 spherical harmonic gravity to degree/order 8 (data/egm/egm96_8x8.txt)
+//   - full EGM96 spherical harmonic gravity to degree/order 36 (data/egm/egm96_36x36.txt)
 //     with ECI/ECEF rotation via GMST for tesseral terms
-//   - piecewise US Standard Atmosphere 1976 density with co-rotating atmosphere drag
+//   - NRLMSISE-00 space-weather-driven density with co-rotating atmosphere drag
+//     (vendored pure-Rust translation under data/sw/nrlmsise_satkit.rs), with
+//     optional simple exponential mode for independent Orekit cross-checks
 //   - solar radiation pressure with cylindrical Earth shadow and analytic Sun ephemeris
 //   - Sun and Moon point-mass third-body gravity (low-precision analytic ephemerides)
 // Integrator: fixed-step RK4 (default 20 s) with energy and step-convergence checks.
@@ -20,6 +22,9 @@ use std::env;
 use std::fs;
 use std::f64::consts::PI;
 
+#[path = "../data/sw/nrlmsise_satkit.rs"]
+mod nrlmsise;
+
 const GM_EARTH: f64 = 398600.4415; // km^3/s^2
 const RE_EGM: f64 = 6378.1363; // km
 const RE_WGS84: f64 = 6378.137; // km
@@ -28,7 +33,7 @@ const MU_SUN: f64 = 1.32712440018e11; // km^3/s^2
 const MU_MOON: f64 = 4902.800066; // km^3/s^2
 const AU_KM: f64 = 1.495978707e8; // km
 const SOLAR_PRESSURE_1AU: f64 = 4.56e-6; // N/m^2
-const MAX_DEG: usize = 8;
+const MAX_DEG: usize = 36;
 
 #[derive(Clone)]
 struct Egm {
@@ -44,6 +49,10 @@ struct ForceConfig {
     drag: bool,
     srp: bool,
     third_body: bool,
+    atm_mode: u8, // 0 = NRLMSISE-00, 1 = simple exponential (Orekit match)
+    f107: f64,
+    f107a: f64,
+    ap: f64,
     cd_area_over_mass: f64, // m^2/kg
     cr_area_over_mass: f64, // m^2/kg
 }
@@ -56,6 +65,11 @@ impl Default for ForceConfig {
             drag: true,
             srp: true,
             third_body: true,
+            atm_mode: 0,
+            // CelesTrak SW-Last5Years.csv row 2026-12-18 (NOAA/SWPC).
+            f107: 90.9,
+            f107a: 112.8,
+            ap: 5.0,
             cd_area_over_mass: 0.044, // Cd=2.2, A/m=0.02 m^2/kg
             cr_area_over_mass: 0.026, // Cr=1.3, A/m=0.02 m^2/kg
         }
@@ -90,17 +104,13 @@ fn load_egm(path: &str) -> Result<Egm, String> {
         }
         let cbar: f64 = p[2].parse().map_err(|_| "bad EGM C".to_string())?;
         let sbar: f64 = p[3].parse().map_err(|_| "bad EGM S".to_string())?;
-        // Convert fully normalized coefficients to unnormalized ones:
-        // Cbar_nm * Pbar_nm = (Cbar_nm * sqrt(N)) * P_nm, where
-        // N = (2 - delta_m0) * (2n+1) * (n-m)! / (n+m)!.
-        let delta = if m == 0 { 1.0 } else { 2.0 };
-        let norm = delta * (2 * l + 1) as f64 * factorial(l - m) / factorial(l + m);
-        let scale = norm.sqrt();
-        egm.cu[l][m] = cbar * scale;
-        egm.su[l][m] = sbar * scale;
+        // EGM96 file coefficients are fully normalized; keep them normalized
+        // and evaluate with normalized associated Legendre functions.
+        egm.cu[l][m] = cbar;
+        egm.su[l][m] = sbar;
         count += 1;
     }
-    if count < 40 {
+    if count < 600 {
         return Err(format!("EGM coefficient file loaded only {count} coefficients"));
     }
     let _ = egm.degree;
@@ -143,21 +153,39 @@ fn itrf_to_j2000(v: [f64; 3], jd: f64) -> [f64; 3] {
     rot_z_inv(u, -z)
 }
 
-// Unnormalized associated Legendre P_nm(sin phi), no Condon-Shortley phase.
+// Inverse of itrf_to_j2000: J2000 -> ITRF with GMST and IAU-1976 precession.
+fn j2000_to_itrf(v: [f64; 3], jd: f64) -> [f64; 3] {
+    let t = (jd - 2451545.0) / 36525.0;
+    let zeta = ((2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) / 3600.0).to_radians();
+    let z = ((2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) / 3600.0).to_radians();
+    let theta = ((2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) / 3600.0).to_radians();
+    let u = rot_z(v, z);
+    let (s, c) = theta.sin_cos();
+    let u = [c * u[0] - s * u[2], u[1], s * u[0] + c * u[2]];
+    let u = rot_z(u, zeta);
+    rot_z(u, gmst_rad(jd))
+}
+
+// Fully normalized associated Legendre functions Pbar_nm(sin phi), no
+// Condon-Shortley phase. Recursions from Heiskanen & Moritz / EGM96 docs.
 fn legendre_all(sinp: f64, cosp: f64) -> [[f64; MAX_DEG + 1]; MAX_DEG + 1] {
     let mut p = [[0.0f64; MAX_DEG + 1]; MAX_DEG + 1];
     p[0][0] = 1.0;
     for m in 1..=MAX_DEG {
-        p[m][m] = (2 * m - 1) as f64 * p[m - 1][m - 1] * cosp;
+        let f = ((2 * m + 1) as f64 / (2 * m) as f64).sqrt();
+        p[m][m] = f * cosp * p[m - 1][m - 1];
     }
     for m in 0..MAX_DEG {
-        p[m + 1][m] = (2 * m + 1) as f64 * sinp * p[m][m];
+        let n = m + 1;
+        let f = ((2 * n + 1) as f64).sqrt();
+        p[n][m] = f * sinp * p[m][m];
     }
     for m in 0..=MAX_DEG {
         for n in (m + 2)..=MAX_DEG {
-            p[n][m] = ((2 * n - 1) as f64 * sinp * p[n - 1][m]
-                - (n + m - 1) as f64 * p[n - 2][m])
-                / (n - m) as f64;
+            let a = (((2 * n - 1) * (2 * n + 1)) as f64 / ((n - m) * (n + m)) as f64).sqrt();
+            let b = (((2 * n + 1) * (n + m - 1) * (n - m - 1)) as f64
+                / ((2 * n - 3) * (n - m) * (n + m)) as f64).sqrt();
+            p[n][m] = a * sinp * p[n - 1][m] - b * p[n - 2][m];
         }
     }
     p
@@ -175,7 +203,7 @@ fn egm_potential_ecef(egm: &Egm, r: [f64; 3], only_j2: bool) -> f64 {
     let p = legendre_all(sinp, cosp);
     let mut u = GM_EARTH / rmag;
     let ratio = RE_EGM / rmag;
-    // n = 2 only if only_j2, otherwise full degree/order 8.
+    // n = 2 only if only_j2, otherwise full degree/order 36.
     let nmax = if only_j2 { 2 } else { MAX_DEG };
     let mut cs = [0.0f64; MAX_DEG + 1];
     let mut sn = [0.0f64; MAX_DEG + 1];
@@ -286,6 +314,77 @@ fn third_body_accel(r: [f64; 3], body: [f64; 3], mu: f64) -> [f64; 3] {
 }
 
 // Piecewise log-linear US Standard Atmosphere 1976 density (kg/m^3).
+// Simple exponential atmosphere used to match the Orekit validation run:
+// rho0 = 1e-12 kg/m^3 at r = 6378.137 km, scale height H = 50 km.
+fn simple_atmosphere_density(rmag_km: f64) -> f64 {
+    1.0e-12 * (-(rmag_km - RE_WGS84) / 50.0).exp()
+}
+
+// Convert ECEF position (km) to WGS84 geodetic (lat deg, lon deg, alt km).
+fn ecef_to_geodetic(rec: [f64; 3]) -> (f64, f64, f64) {
+    let a = RE_WGS84;
+    let e2 = 6.69437999014e-3;
+    let x = rec[0];
+    let y = rec[1];
+    let z = rec[2];
+    let lon = y.atan2(x);
+    let p = (x * x + y * y).sqrt();
+    if p < 1e-9 {
+        let lat = if z >= 0.0 { 90.0 } else { -90.0 };
+        return (lat, lon.to_degrees(), z.abs() - a);
+    }
+    let mut lat = z.atan2(p * (1.0 - e2));
+    for _ in 0..8 {
+        let s = lat.sin();
+        let n = a / (1.0 - e2 * s * s).sqrt();
+        lat = (z + e2 * n * s).atan2(p);
+    }
+    let s = lat.sin();
+    let n = a / (1.0 - e2 * s * s).sqrt();
+    let alt = p / lat.cos() - n;
+    (lat.to_degrees(), lon.to_degrees(), alt)
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn jd_to_doy_sec(jd: f64) -> (i32, f64) {
+    let days_since_1970 = (jd - 2440587.5).floor() as i64;
+    let (year, _, _) = civil_from_days(days_since_1970);
+    let jan1_jd = 2440587.5 + days_from_civil(year, 1, 1) as f64;
+    let doy = (jd - jan1_jd).floor() as i32 + 1;
+    let frac = (jd + 0.5) - (jd + 0.5).floor();
+    (doy.clamp(1, 366), frac * 86400.0)
+}
+
+fn msis_density_eci(r: [f64; 3], jd: f64, cfg: &ForceConfig) -> f64 {
+    let th = gmst_rad(jd);
+    let rmag = norm3(r);
+    // Spherical Earth geometry and local solar time from the Sun vector, matching
+    // the Orekit NRLMSISE00 validation case exactly.
+    let lat = (r[2] / rmag).asin().to_degrees();
+    let lon = r[1].atan2(r[0]).to_degrees();
+    let alt = rmag - RE_WGS84;
+    let rec = rot_z(r, th);
+    let rs = sun_position_eci(jd);
+    let re_sun = rot_z(rs, th);
+    let lst = 12.0 / PI * (PI + (re_sun[0] * rec[1] - re_sun[1] * rec[0])
+        .atan2(re_sun[0] * rec[0] + re_sun[1] * rec[1]));
+    let (doy, sec) = jd_to_doy_sec(jd);
+    nrlmsise::density_kg_m3_with_lst(alt, lat, lon, doy, sec, lst, cfg.f107, cfg.f107a, cfg.ap)
+}
+
+#[allow(dead_code)]
 fn atmosphere_density(alt_km: f64) -> f64 {
     const ALT: [f64; 21] = [
         100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 180.0, 190.0, 200.0, 250.0,
@@ -346,9 +445,12 @@ fn accel(r: [f64; 3], v: [f64; 3], jd: f64, egm: &Egm, cfg: &ForceConfig) -> [f6
             v[2],
         ];
         let vmag = (vr[0] * vr[0] + vr[1] * vr[1] + vr[2] * vr[2]).sqrt();
-        let alt = rmag - RE_WGS84;
-        let rho = atmosphere_density(alt);
         // a = -0.5 * rho * CdA/m * |v| v ; convert m/s^2 -> km/s^2 (x1000 factor from v_km*1000 squared / 1000)
+        let rho = if cfg.atm_mode == 1 {
+            simple_atmosphere_density(rmag)
+        } else {
+            msis_density_eci(r, jd, cfg)
+        };
         let k = -0.5 * rho * cfg.cd_area_over_mass * 1000.0 * vmag;
         for j in 0..3 {
             a[j] += k * vr[j];
@@ -663,21 +765,312 @@ fn jd_from_year_doy(year: i64, doy: f64) -> f64 {
     2440587.5 + days_from_civil(year, 1, 1) as f64 + doy - 1.0
 }
 
+// ---------------------------------------------------------------- CCSDS CDM
+fn parse_num(s: &str) -> f64 {
+    s.split_whitespace().next().unwrap_or("0").parse().unwrap_or(0.0)
+}
+
+fn jd_from_iso(t: &str) -> f64 {
+    let t = t.trim().trim_end_matches('Z');
+    let parts: Vec<&str> = t.split('T').collect();
+    let d: Vec<i64> = parts[0].split('-').map(|x| x.parse().unwrap_or(0)).collect();
+    let hms: Vec<f64> = parts.get(1).unwrap_or(&"0:0:0").split(':').map(|x| x.parse().unwrap_or(0.0)).collect();
+    let sec = hms.get(0).copied().unwrap_or(0.0) * 3600.0
+        + hms.get(1).copied().unwrap_or(0.0) * 60.0
+        + hms.get(2).copied().unwrap_or(0.0);
+    2440587.5 + days_from_civil(d[0], d[1], d[2]) as f64 + sec / 86400.0
+}
+
+#[derive(Clone)]
+struct CdmObject {
+    r_km: [f64; 3],
+    v_km_s: [f64; 3],
+    a_rtn: [[f64; 3]; 3],
+}
+
+fn parse_cdm(path: &str) -> Result<(CdmObject, CdmObject, f64, f64, f64, f64, String), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let mut rel: Vec<(String, String)> = Vec::new();
+    let mut objs: Vec<(Vec<(String, String)>)> = Vec::new();
+    let mut cur: Option<Vec<(String, String)>> = None;
+    let mut hbr = 0.0f64;
+    for line in text.lines() {
+        let s = line.trim();
+        if s.is_empty() || s.starts_with('#') { continue; }
+        if s.starts_with("COMMENT") && s.contains("HBR") {
+            if let Some(eq) = s.split('=').nth(1) { hbr = parse_num(eq); }
+            continue;
+        }
+        let mut kv = s.splitn(2, '=');
+        let (k, v) = match (kv.next(), kv.next()) {
+            (Some(k), Some(v)) => (k.trim().to_string(), v.trim().to_string()),
+            _ => continue,
+        };
+        if k == "OBJECT" {
+            if let Some(o) = cur.take() { objs.push(o); }
+            cur = Some(Vec::new());
+        } else if let Some(o) = cur.as_mut() {
+            o.push((k, v));
+        } else {
+            rel.push((k, v));
+        }
+    }
+    if let Some(o) = cur.take() { objs.push(o); }
+    if objs.len() != 2 { return Err(format!("CDM expected 2 objects, got {}", objs.len())); }
+    let getrel = |key: &str| rel.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+    let parse_obj = |o: &Vec<(String, String)>| -> CdmObject {
+        let get = |key: &str| o.iter().find(|(k, _)| k == key).map(|(_, v)| parse_num(v)).unwrap_or(0.0);
+        let a_rtn = [
+            [get("CR_R"), get("CT_R"), get("CN_R")],
+            [get("CT_R"), get("CT_T"), get("CN_T")],
+            [get("CN_R"), get("CN_T"), get("CN_N")],
+        ];
+        CdmObject {
+            r_km: [get("X"), get("Y"), get("Z")],
+            v_km_s: [get("X_DOT"), get("Y_DOT"), get("Z_DOT")],
+            a_rtn,
+        }
+    };
+    let o1 = parse_obj(&objs[0]);
+    let o2 = parse_obj(&objs[1]);
+    let tca = getrel("TCA");
+    let miss = parse_num(&getrel("MISS_DISTANCE"));
+    let pc_pub = parse_num(&getrel("COLLISION_PROBABILITY"));
+    let jd = jd_from_iso(&tca);
+    Ok((o1, o2, miss, pc_pub, hbr, jd, tca))
+}
+
+fn cdm_rtn_to_j2000(o: &CdmObject, jd: f64) -> ([f64; 3], [f64; 3], [[f64; 3]; 3]) {
+    let r = itrf_to_j2000(o.r_km, jd);
+    // ITRF velocity includes Earth rotation; inertial v = R(v_itrf + omega x r).
+    let r_ecef = o.r_km;
+    let v_rot = [
+        o.v_km_s[0] - OMEGA_EARTH * r_ecef[1],
+        o.v_km_s[1] + OMEGA_EARTH * r_ecef[0],
+        o.v_km_s[2],
+    ];
+    let v = itrf_to_j2000(v_rot, jd);
+    let rn = norm3(r);
+    let rhat = [r[0] / rn, r[1] / rn, r[2] / rn];
+    let h = cross(r, v);
+    let hn = norm3(h);
+    let nhat = [h[0] / hn, h[1] / hn, h[2] / hn];
+    let that = cross(nhat, rhat);
+    let m = [rhat, that, nhat]; // rows are R,T,N basis vectors -> columns of M
+    // A_j2000 = M * A_rtn * M^T where M columns are R,T,N
+    let mut a = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            let mut s = 0.0;
+            for p in 0..3 {
+                for q in 0..3 {
+                    s += m[p][i] * o.a_rtn[p][q] * m[q][j];
+                }
+            }
+            a[i][j] = s;
+        }
+    }
+    (r, v, a)
+}
+
+fn cdm_pc_parsed(path: &str) -> Result<(f64, f64, f64, f64, String), String> {
+    let (o1, o2, miss, pc_pub, hbr, jd, tca) = parse_cdm(path)?;
+    let (r1, v1, a1) = cdm_rtn_to_j2000(&o1, jd);
+    let (r2, v2, a2) = cdm_rtn_to_j2000(&o2, jd);
+    let mut miss_vec = [0.0; 3];
+    let mut vel = [0.0; 3];
+    let mut a_sum = [[0.0; 3]; 3];
+    for i in 0..3 {
+        miss_vec[i] = (r2[i] - r1[i]) * 1000.0;
+        vel[i] = v2[i] - v1[i];
+        for j in 0..3 { a_sum[i][j] = a1[i][j] + a2[i][j]; }
+    }
+    let pc = pc_from_3d(miss_vec, vel, a_sum, hbr);
+    Ok((pc, pc_pub, miss, hbr, tca))
+}
+
+// ---------------------------------------------------------------- Orekit cross-check
+#[derive(Clone, Debug)]
+enum JVal {
+    Num(f64),
+    Str(String),
+    Arr(Vec<JVal>),
+    Obj(Vec<(String, JVal)>),
+    Bool(bool),
+    Null,
+}
+
+impl JVal {
+    fn get(&self, key: &str) -> Option<&JVal> {
+        if let JVal::Obj(m) = self { m.iter().find(|(k, _)| k == key).map(|(_, v)| v) } else { None }
+    }
+    fn arr(&self) -> &[JVal] { if let JVal::Arr(a) = self { a } else { &[] } }
+    fn num(&self) -> f64 { if let JVal::Num(x) = self { *x } else { 0.0 } }
+    fn s(&self) -> &str { if let JVal::Str(x) = self { x } else { "" } }
+}
+
+struct JParser<'a> { b: &'a [u8], i: usize }
+impl<'a> JParser<'a> {
+    fn ws(&mut self) { while self.i < self.b.len() && (self.b[self.i] as char).is_ascii_whitespace() { self.i += 1; } }
+    fn parse(&mut self) -> Result<JVal, String> {
+        self.ws();
+        if self.i >= self.b.len() { return Err("eof".into()); }
+        match self.b[self.i] {
+            b'{' => {
+                self.i += 1;
+                let mut m = Vec::new();
+                loop {
+                    self.ws();
+                    if self.i < self.b.len() && self.b[self.i] == b'}' { self.i += 1; break; }
+                    let k = match self.parse()? { JVal::Str(s) => s, _ => return Err("key".into()) };
+                    self.ws();
+                    if self.i >= self.b.len() || self.b[self.i] != b':' { return Err("colon".into()); }
+                    self.i += 1;
+                    let v = self.parse()?;
+                    m.push((k, v));
+                    self.ws();
+                    if self.i < self.b.len() && self.b[self.i] == b',' { self.i += 1; continue; }
+                    if self.i < self.b.len() && self.b[self.i] == b'}' { self.i += 1; break; }
+                    return Err("object".into());
+                }
+                Ok(JVal::Obj(m))
+            }
+            b'[' => {
+                self.i += 1;
+                let mut a = Vec::new();
+                loop {
+                    self.ws();
+                    if self.i < self.b.len() && self.b[self.i] == b']' { self.i += 1; break; }
+                    a.push(self.parse()?);
+                    self.ws();
+                    if self.i < self.b.len() && self.b[self.i] == b',' { self.i += 1; continue; }
+                    if self.i < self.b.len() && self.b[self.i] == b']' { self.i += 1; break; }
+                    return Err("array".into());
+                }
+                Ok(JVal::Arr(a))
+            }
+            b'"' => {
+                self.i += 1;
+                let mut s = String::new();
+                while self.i < self.b.len() {
+                    let c = self.b[self.i];
+                    self.i += 1;
+                    if c == b'"' { break; }
+                    if c == b'\\' && self.i < self.b.len() {
+                        let e = self.b[self.i];
+                        self.i += 1;
+                        s.push(match e { b'n' => '\n', b't' => '\t', b'r' => '\r', _ => e as char });
+                    } else { s.push(c as char); }
+                }
+                Ok(JVal::Str(s))
+            }
+            b't' => { self.i += 4; Ok(JVal::Bool(true)) }
+            b'f' => { self.i += 5; Ok(JVal::Bool(false)) }
+            b'n' => { self.i += 4; Ok(JVal::Null) }
+            _ => {
+                let st = self.i;
+                while self.i < self.b.len() && matches!(self.b[self.i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') { self.i += 1; }
+                let s = std::str::from_utf8(&self.b[st..self.i]).map_err(|_| "utf8".to_string())?;
+                s.parse::<f64>().map(JVal::Num).map_err(|_| format!("number {s}"))
+            }
+        }
+    }
+}
+
+fn compare_orekit(egm: &Egm, base: &ForceConfig) {
+    let path = "data/orekit/orekit_ref.json";
+    let txt = match fs::read_to_string(path) { Ok(t) => t, Err(_) => { println!("orekit_compare skipped missing {}", path); return; } };
+    let mut jp = JParser { b: txt.as_bytes(), i: 0 };
+    let root = match jp.parse() { Ok(v) => v, Err(e) => { println!("orekit_compare parse_error {}", e); return; } };
+    let refs = parse_sgp4_ref("data/tle/sgp4_ref.txt").unwrap_or_default();
+    println!("orekit_reference ESA_Orekit_12.1.2_Hipparchus_3.1_EME2000_DE440");
+    for case in root.get("cases").map(|v| v.arr()).unwrap_or(&[]) {
+        let name = case.get("name").map(|v| v.s()).unwrap_or("");
+        let mut cfg = *base;
+        cfg.cr_area_over_mass = 0.024; // Orekit run: Cr=1.2, A/m=0.02
+        cfg.cd_area_over_mass = 0.044; // Orekit run: Cd=2.2, A/m=0.02
+        match name {
+            "nodrag" => { cfg.drag = false; }
+            "simple_exp" => { cfg.drag = true; cfg.atm_mode = 1; }
+            "nrlmsise00" => { cfg.drag = true; cfg.atm_mode = 0; }
+            _ => {}
+        }
+        let mut s6 = 0.0f64; let mut n6 = 0usize;
+        let mut s24 = 0.0f64; let mut n24 = 0usize;
+        let mut max24 = 0.0f64; let mut v24 = 0.0f64; let mut nv24 = 0usize;
+        for sat in case.get("satellites").map(|v| v.arr()).unwrap_or(&[]) {
+            let norad = sat.get("norad").map(|v| v.s()).unwrap_or("");
+            let epoch = sat.get("epoch_unix_s").map(|v| v.num()).unwrap_or(0.0);
+            let jd0 = true_jd_from_unix(epoch);
+            let y0 = match refs.iter().find(|(_, id, h, _)| id == norad && h.abs() < 1e-9) {
+                Some((_, _, _, y)) => *y,
+                None => continue,
+            };
+            let mut y = y0;
+            let mut t = 0.0f64;
+            let dt = 20.0f64;
+            let total = (24.0 * 3600.0 / dt) as usize;
+            for step in 0..=total {
+                if step > 0 { y = rk4_step(y, t, dt, jd0, egm, &cfg); t += dt; }
+                let hrs = step as f64 * dt / 3600.0;
+                if (hrs - 6.0).abs() < 1e-6 || (hrs - 24.0).abs() < 1e-6 {
+                    if let Some(st) = sat.get("states").map(|v| v.arr()).unwrap_or(&[]).iter().find(|st| (st.get("hours").map(|v| v.num()).unwrap_or(-1.0) - hrs).abs() < 1e-6) {
+                        let r = st.get("r_km").map(|v| v.arr()).unwrap_or(&[]);
+                        let v = st.get("v_km_s").map(|v| v.arr()).unwrap_or(&[]);
+                        if r.len() == 3 && v.len() == 3 {
+                            let dr = norm3([y[0] - r[0].num(), y[1] - r[1].num(), y[2] - r[2].num()]);
+                            let dv = norm3([y[3] - v[0].num(), y[4] - v[1].num(), y[5] - v[2].num()]);
+                            if hrs < 12.0 { s6 += dr * dr; n6 += 1; }
+                            else { s24 += dr * dr; n24 += 1; max24 = max24.max(dr); v24 += dv * dv; nv24 += 1; }
+                        }
+                    }
+                }
+            }
+        }
+        let rms6 = if n6 > 0 { (s6 / n6 as f64).sqrt() } else { 0.0 };
+        let rms24 = if n24 > 0 { (s24 / n24 as f64).sqrt() } else { 0.0 };
+        let vrms = if nv24 > 0 { (v24 / nv24 as f64).sqrt() * 1000.0 } else { 0.0 };
+        println!("orekit_{}_cases {}", name, n24);
+        println!("orekit_{}_pos_rms_6h_km {:.6}", name, rms6);
+        println!("orekit_{}_pos_rms_24h_km {:.6}", name, rms24);
+        println!("orekit_{}_pos_max_24h_km {:.6}", name, max24);
+        println!("orekit_{}_vel_rms_24h_m_s {:.6}", name, vrms);
+    }
+}
+
 // ---------------------------------------------------------------- main
 fn main() {
     let args: Vec<String> = env::args().collect();
     let selftest = args.iter().any(|a| a == "--self-test");
-    let egm_path = "data/egm/egm96_8x8.txt";
+    let mut cfg = ForceConfig::default();
+    let mut i = 1usize;
+    while i < args.len() {
+        if args[i] == "--atmosphere" && i + 1 < args.len() {
+            cfg.atm_mode = if args[i + 1] == "simple" { 1 } else { 0 };
+            i += 1;
+        } else if args[i] == "--drag" && i + 1 < args.len() {
+            cfg.drag = args[i + 1] != "off";
+            i += 1;
+        }
+        i += 1;
+    }
+    let egm_path = "data/egm/egm96_36x36.txt";
     let egm = match load_egm(egm_path) {
         Ok(e) => e,
         Err(e) => { println!("error {}", e); std::process::exit(1); }
     };
-    let cfg = ForceConfig::default();
     println!("hifi_model egm96_{}x{}_drag_srp_sun_moon_rk4", MAX_DEG, MAX_DEG);
     println!("hifi_gravity_degree_order {}", MAX_DEG);
     println!("hifi_integrator rk4_fixed_step_dt_s 20");
-    println!("hifi_gravity_reference egm96_normalized_data_egm_egm96_8x8_txt");
-    println!("hifi_drag_model us_standard_1976_piecewise_exponential_co_rotating");
+    println!("hifi_gravity_reference egm96_normalized_data_egm_egm96_36x36_txt");
+    if cfg.atm_mode == 1 {
+        println!("hifi_drag_model simple_exponential_rho0_1e-12_h50_co_rotating");
+    } else {
+        println!("hifi_drag_model nrlmsise00_pure_rust_co_rotating");
+    }
+    println!("hifi_spaceweather_source data_sw_SW-Last5Years_csv date 2026-12-18 f107 90.9 f107a 112.8 ap 5.0");
+    let msis_check = nrlmsise::density_kg_m3(400.0, 0.0, 0.0, 352, 43200.0, cfg.f107, cfg.f107a, cfg.ap);
+    println!("hifi_atmosphere_check msis_density_400km_kg_m3 {:.6e}", msis_check);
     println!("hifi_srp_model cylindrical_shadow_analytic_sun");
     println!("hifi_third_body sun_moon_point_mass_analytic_ephemeris");
 
@@ -846,6 +1239,9 @@ fn main() {
         println!("hifi_gravity_energy_drift_km2_s2 0.0");
     }
 
+    // -------------------- Independent Orekit cross-check
+    compare_orekit(&egm, &cfg);
+
     // -------------------- Full Foster-Estes P_c validation
     // NASA CARA real CDM example (ICON conjunction, NASA/SP-20205011318 Rev 2 Vol 2,
     // Appendix N, pages 86-91): published 2D Pc = 1.601e-4, HBR = 4.5 m.
@@ -888,6 +1284,22 @@ fn main() {
     println!("fe_pc_nasa_cdm_hbr_m 4.5");
     println!("fe_pc_nasa_cdm_miss_distance_m {:.3}", norm3(miss_m));
     println!("fe_pc_nasa_cdm_relative_speed_km_s {:.3}", norm3(vel_m));
+    println!("cdm_parser ccsds_cdm_kvn");
+    println!("cdm_file data/cdm/cara_icon_2022.cdm");
+    let mut cdm_parsed_ok = true;
+    match cdm_pc_parsed("data/cdm/cara_icon_2022.cdm") {
+        Ok((pc_parsed, pc_pub, miss_field, hbr_parsed, tca)) => {
+            println!("cdm_objects 2");
+            println!("cdm_tca {}", tca);
+            println!("cdm_hbr_m {:.3}", hbr_parsed);
+            println!("cdm_miss_distance_field_m {:.1}", miss_field);
+            println!("cdm_published_pc {:.6e}", pc_pub);
+            println!("fe_pc_nasa_cdm_parsed_ppm {:.3}", pc_parsed * 1e6);
+            println!("fe_pc_nasa_cdm_published_ppm {:.3}", pc_pub * 1e6);
+            if pc_pub > 0.0 && (pc_parsed - pc_pub).abs() / pc_pub > 0.05 { cdm_parsed_ok = false; }
+        }
+        Err(e) => { println!("cdm_parse_error {}", e); cdm_parsed_ok = false; }
+    }
 
     // Synthetic encounter-plane case with full covariance for Monte Carlo check.
     // Exact orbit-rev-style dimensionless B-plane numbers: miss (8,-12),
@@ -920,7 +1332,7 @@ fn main() {
     println!("fe_pc_units_ppm_probability");
 
     if selftest {
-        let ok = pc_nasa > 5e-5 && pc_nasa < 3e-4 && two_body_pos_err < 1e-3 && mc_delta_ppm < 5000.0;
+        let ok = pc_nasa > 5e-5 && pc_nasa < 3e-4 && two_body_pos_err < 1e-3 && mc_delta_ppm < 5000.0 && cdm_parsed_ok && msis_check > 0.0;
         println!("self_test {}", if ok { "PASS" } else { "FAIL" });
         if !ok {
             std::process::exit(2);

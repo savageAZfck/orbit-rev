@@ -11,7 +11,7 @@ echo "PASS SHA256 manifest verified ($(grep -c ': OK$' "artifacts/logs/verify_au
 ( cd tools/verilog_export && cargo build --release --offline > "$ROOT/artifacts/logs/verify_audit_build.log" 2>&1 ) || fail "pure-Rust verilog exporter build failed"
 VT="$ROOT/tools/verilog_export/target/release/orbit-verilog"
 [ -x "$VT" ] || fail "orbit-verilog binary missing"
-TMP="artifacts/verify_audit"
+TMP="$ROOT/artifacts/verify_audit"
 mkdir -p "$TMP"
 
 check_one() {
@@ -49,5 +49,44 @@ check_one orbit_revtrain orbit_revtrain_step orbit_revtrain_orbit_revtrain_step.
 check_one enc_conjunction conjunction_eval enc_conjunction_conjunction_eval.vec
 check_one constellation_mesh_a shard_a_step constellation_mesh_shard_a_step.vec
 check_one constellation_mesh_b shard_b_step constellation_mesh_shard_b_step.vec
-echo "PASS verify_audit: manifest, 6 structural netlists, Landauer certs and Verilog-vs-expected simulation all verified offline"
+
+check_tool() {
+  local name="$1"; shift
+  local src="$A/tools/${name}.rs"
+  local bin="$TMP/${name}"
+  local log="$TMP/${name}.out"
+  [ -s "$src" ] || fail "missing bundled tool source $src"
+  rustc -O --edition 2021 "$src" -o "$bin" > "$TMP/${name}_build.log" 2>&1 || fail "$name build failed"
+  ( cd "$A" && "$bin" ) > "$log" 2>&1 || fail "$name failed (see $log)"
+  local line
+  for line in "$@"; do
+    grep -Fxq "$line" "$log" || fail "$name missing expected receipt: $line"
+  done
+  echo "PASS $name bundled source builds and emits: $*"
+}
+
+check_tool certified_od \
+  "certified_od_result ok" \
+  "certified_od_out_of_sigma_rejected 1" \
+  "certified_od_radar_elevation_certified_over_box 1" \
+  "certified_od_inconsistent_rejected 1"
+check_tool certified_fe \
+  "certified_fe_result ok" \
+  "certified_fe_invalid_cov_rejected 1" \
+  "certified_fe_tamper_rejected 1"
+check_tool certified_fmm \
+  "certified_fmm_result ok" \
+  "certified_fmm_tight_bound_rejected 1"
+check_tool kessler_equilibrium \
+  "kessler_result ok" \
+  "kessler_growth_certified 1" \
+  "kessler_perturbed_straddle_rejected 1"
+check_tool certified_avoidance \
+  "certified_avoidance_result ok"
+check_tool malicious_screen \
+  "malicious_result ok"
+check_tool catalog_shards \
+  "byzantine_catalog_result ok"
+
+echo "PASS verify_audit: manifest, 6 structural netlists, Landauer certs, Verilog-vs-expected simulation and 7 bundled proof tools all verified offline"
 echo "== verify_audit PASS =="
