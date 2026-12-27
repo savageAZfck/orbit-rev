@@ -21,8 +21,9 @@ evaluated, how each claim is checked, and where the inputs come from.
      (`data/cdm/cara_icon_2022.cdm`, Appendix N of
      NASA/SP-20205011318 Rev 2 Vol 2).
    - Parses states, RTN 6x6 covariances, miss distance, hard-body radius and
-     published probability. Recomputed full Foster–Estes gives **159.577 ppm**
-     against published **160.100 ppm** (0.33% difference); the CDM-parsed
+     published probability. Recomputed full Foster–Estes gives **162.214 ppm**
+     against published **160.100 ppm** (1.32% difference, using the EME2000→ITRF
+     IAU-1976 precession + IAU-1980 nutation + GAST frame model); the CDM-parsed
      self-consistency check gives **160.123 ppm**.
 3. **Catalog-scale screening** — `tools/fmm_catalog.rs`
    - Real 3D fast multipole method (octree monopole/dipole/quadrupole to local
@@ -55,9 +56,13 @@ evaluated, how each claim is checked, and where the inputs come from.
    - `src/orbit_j2_drag.cy` is a nonlinear fixed-point reversible J2 quadrupole +
      drag kernel (36 fields): `check`, `revcheck` (2 pairs, `max|Δ| 0`) and CPU
      `uncall` rewind pass over 512 burn ticks and 4,096 horizon ticks with zero
-     snapshots. Its integer mul/div arithmetic is VM-level; the affine
-     `rev_emit` gate emitter does not lower mul/div, so it has no structural
-     Verilog/ANE plane (documented boundary).
+     snapshots. `tools/j2_gate_export.rs` emits a bounded-width 32-bit
+     reversible NOT/CNOT/Toffoli gate netlist and structural Verilog
+     (`790,540` gates, `18,979` wires, `assign_per_gate=1`, zero garbage,
+     Landauer `0.0 J`, Verilog-vs-Coyote-VM parity on 144 outputs). The affine
+     `rev_emit` gate emitter still does not lower the kernel’s 64-bit mul/div,
+     so there is no ANE plane and the gate plane is exact only for
+     signed-32-bit intermediate states (documented boundary).
    - Verilog structural netlist and ANE/VM parity checks are in `make prove`;
      offline `make verify_audit` checks the bundle with standard Rust/Unix tools
      only.
@@ -68,31 +73,51 @@ evaluated, how each claim is checked, and where the inputs come from.
      183.087533623679] ppm`, width `< 5e-11 ppm`, scale-invariant, HBR-monotone,
      invalid/tamper rejected.
    - `tools/certified_od.rs`: outward-rounded 6D interval Krawczyk on the real
-     ISS (NORAD 25544) reference state from `data/tle/sgp4_ref.json` with real
-     ground-radar geometry (Eglin AN/FPS-85, Haystack, NASA Wallops; WGS84
-     stations, GMST rotation, topocentric range/range-rate and east/north
-     direction cosines, 20 tracks / 80 observables, 10° elevation mask);
-     bounded-noise interval box at the declared sigmas, box-scaled contraction
-     `0.313941635553`, position radius `1.096344 km`, velocity radius
-     `0.00705602 km/s`, truth-in-box, out-of-sigma and tampered observations
-     rejected. Scope: synthetic bounded-noise measurement boxes around the
-     declared radar-geometry two-body model; existence and uniqueness are
-     certified for every measurement in the declared sigma box, not for
-     recorded radar tracks.
-   - `tools/certified_fmm.rs`: interval octree multipole treecode with rigorous
-     remainder `M*rho^3*(4-3*rho)/(1-rho)^2/R^2`; all 512 moderate targets + 32
-     sampled targets of 50,000-object LEO shell vs exact interval direct sum;
-     rigorous absolute error bound `1.240001936e-3`, relative `6.439e-3`,
-     direct max error `6.584515678e-5`, tight overclaim rejected.
+     ISS (NORAD 25544) reference state from the offline Orekit nodrag 6 h state
+     (`data/orekit/orekit_ref.json`, propagated two-body backward to the pass
+     epoch), with real ground-radar geometry (Eglin AN/FPS-85, Haystack, NASA
+     Wallops; WGS84 stations, GMST rotation, topocentric range/range-rate and
+     east/north direction cosines, 20 tracks / 80 observables, 10° elevation
+     mask, minimum `13.347777°`); measurement boxes include sensor sigmas plus
+     station-position (`0.01 km`), station-direction (`6.667e-5`), UT1
+     (`0.002 s`) and step-doubling RK4 truncation error terms; box-scaled
+     contraction `0.621928344214`, position radius `2.450008 km`, velocity
+     radius `0.023645 km/s`, truth-in-box, out-of-sigma and tampered
+     observations rejected. An independent 120-bit exact-dyadic cross-check
+     re-evaluates the RK4 state and radar observation map over the whole box.
+     Scope: recorded radar tracks and the residual two-body-vs-full-model
+     discrepancy beyond the declared terms are not certified; the Jacobian,
+     left inverse and Krawczyk contraction remain f64.
+   - `tools/certified_fmm.rs`: cell-to-cell degree-2 local-expansion interval
+     FMM with rigorous source remainder `M*rho^3*(4-3*rho)/(1-rho)^2/R^2` plus
+     degree-3 local Taylor box remainder; all 512 moderate targets + 32 sampled
+     targets of 50,000-object LEO shell vs exact interval direct sum; 127,255
+     M2L interactions, max rho `0.049659`, rigorous absolute error bound
+     `2.416375828e-3`, relative `3.060070207e-3`, direct max error
+     `1.488548031e-5`, tight overclaim rejected, exact-dyadic cross-check at 7
+     targets. Scope: the conservative local Taylor term dominates the bound.
    - `tools/kessler_equilibrium.rs`: real 72-shell MASTER-8 interval transport
      over 14,577 real objects; spectral radius `[1.000414094779,
      1.021977824830]` (growth certified), collapse year bracket `[147, 7869]`,
-     decay sanity certified, perturbed straddle classified `undecided` and
-     rejected.
-   - `tools/certified_avoidance.rs`: interval 2D CW branch-and-bound over burn
-     and 4D uncertainty box; certified plan `dv=(18,20) m/s`, minimum clearance
-     `1595.306 m >= 1500 m`, nominal-only plan rejected at `1490.676 m` upper
-     bound, impossible threshold/invalid box exit nonzero.
+     computed with fixed-endpoint monotone interval powers and verified
+     multi-year population checkpoints; real breakup debris snapshots give
+     tracked surviving fragment counts (Fengyun-1C 1993, Cosmos-2251 581,
+     Iridium-33 108, Cosmos-1408 2), so max observed 1993 is a data-backed
+     yield lower bound: calibrated scenario yield `[1993, 3000]`, spectral
+     radius `[1.000842292669, 1.021977824830]`, collapse year `[147, 3874]`;
+     exact-dyadic Collatz cross-check passes; decay sanity certified,
+     perturbed straddle classified `undecided` and rejected. Scope: main
+     bracket remains driven by the declared HBD/yield envelope because repo
+     data has no object-size data.
+   - `tools/certified_avoidance.rs`: interval 3D nonlinear two-body + J2 RK4
+     branch-and-bound for an eccentric inclined chief (`a=6900 km`, `e=0.01`,
+     `cos i=0.6`) over a 3D burn grid and 6D uncertainty box; certified plan
+     `dv=(20,20,8) m/s` (`29.394 m/s`), minimum clearance `1524.041 m >=
+     1500 m`, nominal-only plan rejected at `1485.075 m` upper bound,
+     impossible threshold/invalid box exit nonzero; exact-dyadic cross-check
+     confirms final and rejected plans. Scope: certified only under the
+     declared 3D two-body+J2 model and uncertainty box, not operational
+     conjunction screening.
    - `tools/malicious_screen.rs`: three-operator authenticated screening with
      SHA-256 pairwise MACs, commitments, transcript binding and verified abort
      proofs; wrong-key, active cheater 1, equivocation (valid two-MAC proof),
@@ -102,31 +127,48 @@ evaluated, how each claim is checked, and where the inputs come from.
      seam continuity 0, 5-of-8 Shamir threshold attestation over 2^61-1 (4
      shares rejected), shard-3 tamper and shard-5 drop detected and recovered
      with zero seam delta.
+   - `tools/certified_pc_screen.rs`: catalog-wide interval Foster–Estes P_c
+     screen over 14,577 objects and 23,234 pairs within 50 km under a declared
+     isotropic 5 km TLE-epoch covariance and 5 m HBR; total P_c bounds
+     `665.026277642..666.336485203 ppm`, certified top-16 ranking with strict
+     separation and pinned SHA-256 digests, invalid inputs rejected. Scope:
+     declared covariance/HBR model over catalog-epoch Kepler positions, not
+     fitted CDM covariance or TLE propagation uncertainty.
+   - `tools/exact_dyadic.rs`: shared 120-bit exact dyadic interval backend used
+     for independent exact cross-checks in certified OD/FMM/avoidance/Kessler
+     and tested by `make prove_exact_dyadic`.
+   - `make prove_negative_inputs` checks malformed JSON/decimals, NaN and
+     missing fields across proof tools; `make check_receipts` regenerates and
+     validates the receipt blocks in README.md and this brief from proof logs.
 
 ## Independent verification results
 
+This table is generated from proof logs; `make check_receipts` fails if it drifts.
+
+<!-- RECEIPTS:BEGIN NASA_RESULTS -->
 | Check | Result | Source |
 | --- | ---: | --- |
-| EGM96 gravity degree/order | 36 / 36 | `data/egm/egm96_36x36.txt` |
-| NRLMSISE-00 density at 400 km, 2026-12-18 | 2.595232e-12 kg/m³ | `data/sw/SW-Last5Years.csv` |
-| Orekit 24 h RMS, drag off (8 satellites) | 2.139 km | `data/orekit/orekit_ref.json` |
-| Orekit 24 h RMS, simple exponential drag | 2.139 km | `data/orekit/orekit_ref.json` |
-| Orekit 24 h RMS, NRLMSISE-00 drag | 5.586 km | `data/orekit/orekit_ref.json` |
-| NASA CARA CDM recomputed full Foster–Estes P_c | 159.577 ppm | `tools/hifi_orbit.rs` + `data/cdm/cara_icon_2022.cdm` |
-| NASA CARA CDM parsed self-consistency P_c | 160.123 ppm | `data/cdm/cara_icon_2022.cdm` |
-| NASA CARA published P_c | 160.100 ppm | NASA/SP-20205011318 Rev 2 Vol 2, App. N |
-| FMM validation relative RMS (N=4096) | 3.9e-5 | `tools/fmm_catalog.rs` |
-| FMM 50,000-object speedup vs measured direct | 13.21× | `tools/fmm_catalog.rs` (timing varies by run) |
-| Real catalog screened | 14,577 objects | `data/catalog/` + `data/debris_catalog/` |
-| MASTER-8 reference shell flux, 800±50 km | 4.319465e-5 m⁻² yr⁻¹ | 72-shell MASTER-8 profile |
-| CRASH clock, 10k sats × 10 m² at 800±50 km | 0.2315 years | `tools/crash_model.rs` |
-| Zero-float certified FE Pc, synthetic case | `[26241.281866210, 26241.281866211]` ppm | `tools/certified_fe.rs` |
-| Certified Krawczyk OD contraction (ISS, real radar geometry, sigma noise box) | `0.313941635553` | `tools/certified_od.rs` + `tools/interval.rs` |
-| Certified FMM rigorous error upper (50k sample) | `1.240001936e-3` | `tools/certified_fmm.rs` |
-| Kessler spectral radius bracket (growth certified) | `[1.000414094779, 1.021977824830]` | `tools/kessler_equilibrium.rs` |
-| Kessler collapse-year bracket (10× threshold) | `[147, 7869]` | `tools/kessler_equilibrium.rs` |
-| Certified avoidance clearance plan (box-certified) | `1595.306 m >= 1500 m` | `tools/certified_avoidance.rs` |
-| Full-catalog reversible shards / threshold attestation | 8 shards, 14,577 objects, 5-of-8 | `tools/catalog_shards.rs` |
+| EGM96 gravity degree/order | 36 | `artifacts/logs/op_hifi.log` |
+| NRLMSISE-00 density at 400 km | msis_density_400km_kg_m3 2.595232e-12 | `artifacts/logs/op_hifi.log` |
+| Orekit 24 h RMS, drag off (8 satellites), km | 2.507460 | `artifacts/logs/op_hifi.log` |
+| Orekit 24 h RMS, simple exponential drag, km | 2.507473 | `artifacts/logs/op_hifi.log` |
+| Orekit 24 h RMS, NRLMSISE-00 drag, km | 5.046825 | `artifacts/logs/op_hifi.log` |
+| NASA CARA CDM recomputed full Foster-Estes P_c, ppm | 162.214 | `artifacts/logs/op_hifi.log` |
+| NASA CARA CDM parsed self-consistency P_c, ppm | 160.123 | `artifacts/logs/op_hifi.log` |
+| NASA CARA published P_c, ppm | 160.100 | `artifacts/logs/op_hifi.log` |
+| FMM validation relative RMS (N=4096) | 0.000039 | `artifacts/logs/op_fmm.log` |
+| FMM 50,000-object speedup vs measured direct | 13.36 | `artifacts/logs/op_fmm.log` |
+| Real catalog screened | 14577 | `artifacts/logs/op_crash.log` |
+| MASTER-8 reference shell flux, 800+/-50 km | 4.319465e-5 | `artifacts/logs/op_crash.log` |
+| CRASH clock, 10k sats x 10 m2 at 800+/-50 km, years | 0.231510 | `artifacts/logs/op_crash.log` |
+| Zero-float certified FE Pc, synthetic case, ppm | 26241.281866210 / 26241.281866211 | `artifacts/logs/certified_fe.log` |
+| Certified Krawczyk OD contraction (ISS, radar geometry, sigma box) | 0.621928344214 | `artifacts/logs/certified_od.log` |
+| Certified FMM rigorous error upper (50k sample) | 2.416375828e-3 | `artifacts/logs/certified_fmm.log` |
+| Kessler spectral radius bracket (growth certified) | 1.000414094779 / 1.021977824830 | `artifacts/logs/kessler_equilibrium.log` |
+| Kessler collapse-year bracket (10x threshold) | 147 / 7869 | `artifacts/logs/kessler_equilibrium.log` |
+| Certified avoidance clearance plan (box-certified), m | 1524.041 | `artifacts/logs/certified_avoidance.log` |
+| Full-catalog reversible shards / objects / attestation | 8 / 14577 / shamir_5_of_8_over_2^61-1 | `artifacts/logs/catalog_shards.log` |
+<!-- RECEIPTS:END NASA_RESULTS -->
 
 ## Reproduce
 
@@ -141,7 +183,11 @@ make prove_certified_avoidance
 make prove_orbit_j2_drag
 make prove_malicious_screen
 make prove_catalog_shards
+make prove_exact_dyadic
+make prove_certified_pc_screen
+make prove_negative_inputs
 make prove
+make check_receipts
 bash tests/make_audit_bundle.sh && bash tests/verify_audit.sh
 ```
 
@@ -152,29 +198,45 @@ offline proof compare against Orekit without downloading Java.
 ## Model scope notes
 
 - The Orekit comparison uses EME2000/IERS 2010 and DE440 ephemerides. Our
-  propagator uses GMST Earth rotation and analytic Sun/Moon positions with
-  matching EGM96 36x36, SRP and NRLMSISE-00 settings. The residual 2.1 km
-  (no drag) and 5.6 km (NRLMSISE-00) over 24 h is the measured frame and
-  ephemeris difference, not a fit.
+  propagator uses EME2000→ITRF IAU-1976 precession, four-term IAU-1980
+  nutation, GAST Earth rotation and analytic Sun/Moon positions with matching
+  EGM96 36x36, SRP and NRLMSISE-00 settings. Measured 24 h position RMS vs
+  Orekit: 2.507 km (nodrag), 2.507 km (simple_exp), 5.047 km (NRLMSISE-00).
+  The remaining residual is the measured frame/ephemeris difference, not a fit;
+  the frame model improved NRLMSISE-00 from 5.586 km but raised the drag-off
+  residual from 2.139 km.
 - Affine reversible `.cy` kernels are exact over their linear fixed-point maps
   and lower to zero-garbage gate netlists. `src/orbit_j2_drag.cy` is exact over
   integer nonlinear J2/drag handshakes on the Coyote VM (`uncall max|Δ| 0`), but
   the affine `rev_emit` emitter does not lower mul/div, so it is not claimed as
-  a structural Verilog/ANE netlist.
+  a full-width structural Verilog/ANE netlist; the bounded-width 32-bit
+  reversible gate plane from `tools/j2_gate_export.rs` is exact only while
+  intermediates fit signed 32 bits.
 - Certified OD observations use real ground-radar station geometry (WGS84
   stations, GMST rotation, topocentric range/range-rate and east/north
-  direction cosines) and are synthetic bounded-noise measurement boxes at the
-  declared sigmas around the real ISS state under the declared discrete
-  two-body RK4 model. The Krawczyk inclusion with box-scaled contraction
-  certifies existence and uniqueness of the state for every measurement in the
-  declared sigma box; the truth image is checked inside that box, a 2-sigma
-  perturbation and tampered observations are rejected, and the 10° elevation
-  mask is interval-certified over the whole initial box. Recorded radar tracks
-  are not claimed. Certified FMM is an interval multipole
-  treecode with rigorous truncation remainder, not a cell-to-cell
-  local-expansion FMM. The Kessler equilibrium operator is a linearized yearly
-  transport model with declared calibration intervals, not a fitted full
-  nonlinear fragmentation model.
+  direction cosines) around the offline Orekit nodrag 6 h ISS reference state
+  propagated two-body backward to the pass epoch under the declared discrete
+  two-body RK4 model. The measurement box includes the declared sensor sigmas
+  plus station-position (0.01 km), station-direction (6.667e-5), UT1 (0.002 s)
+  and step-doubling RK4 truncation error terms. The Krawczyk inclusion with
+  box-scaled contraction certifies existence and uniqueness of the state for
+  every measurement in that declared box; the truth image is checked inside the
+  box, a 2-sigma perturbation and tampered observations are rejected, and the
+  10° elevation mask is interval-certified over the whole initial box. An
+  independent exact-dyadic cross-check re-evaluates the RK4 state and radar
+  observation map over the whole box; the Jacobian, left inverse and Krawczyk
+  contraction arithmetic remain outward-rounded f64, and recorded radar tracks
+  and the residual two-body-vs-full-model discrepancy beyond the declared terms
+  are not certified. Certified FMM is a cell-to-cell degree-2 local-expansion
+  interval FMM with rigorous source truncation and a conservative local Taylor
+  box remainder; the exact-dyadic cross-check covers 7 targets. Certified
+  avoidance is box-certified only under the declared 3D two-body+J2 dynamics
+  and 6D uncertainty box. The Kessler equilibrium operator is a linearized
+  yearly transport model with declared calibration intervals (plus a tighter
+  observed-event scenario bracket), and the repo data does not narrow HBD; it
+  is not a fitted full nonlinear fragmentation model. The catalog-wide P_c
+  screen certifies bounds under declared covariance/HBR over catalog-epoch
+  Kepler positions, not fitted CDM covariance or TLE propagation uncertainty.
 - Nonlinear operational physics, full Foster–Estes and the operational FMM run
   in the native Rust engines; zero-float certified FE bounds and interval
   branch-and-bound avoidance are separate certificate layers.

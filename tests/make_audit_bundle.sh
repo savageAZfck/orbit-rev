@@ -9,7 +9,9 @@ cp src/*.cy "$OUT/src/"
 cp tools/hifi_orbit.rs tools/fmm_catalog.rs tools/crash_model.rs \
   tools/certified_fe.rs tools/certified_od.rs tools/certified_fmm.rs \
   tools/kessler_equilibrium.rs tools/certified_avoidance.rs \
-  tools/malicious_screen.rs tools/catalog_shards.rs tools/sha256.rs tools/interval.rs "$OUT/tools/"
+  tools/malicious_screen.rs tools/catalog_shards.rs tools/sha256.rs tools/interval.rs \
+  tools/exact_dyadic.rs "$OUT/tools/"
+if [ -f tools/certified_pc_screen.rs ]; then cp tools/certified_pc_screen.rs "$OUT/tools/"; fi
 cp -R tools/orekit_validate "$OUT/tools/"
 cp -R data/egm data/tle data/cdm data/sw data/catalog data/debris_catalog data/orekit "$OUT/data/"
 cp README.md NASA_EVALUATION.md "$OUT/" 2>/dev/null || true
@@ -34,7 +36,9 @@ This directory contains deterministic verification artifacts:
   tools/    operational Rust engines: hifi_orbit, fmm_catalog, crash_model,
             certified_fe, certified_od, certified_fmm, kessler_equilibrium,
             certified_avoidance, malicious_screen, catalog_shards, sha256;
-            shared outward-rounded interval arithmetic (interval.rs);
+            shared outward-rounded interval arithmetic (interval.rs) and
+            120-bit exact dyadic interval backend (exact_dyadic.rs);
+            catalog-wide interval Pc screen (certified_pc_screen.rs);
             Orekit validation harness (tools/orekit_validate)
   data/     EGM96 36x36 coefficients, NRLMSISE-00 pure-Rust source + NOAA
             space weather, real CelesTrak 14,577-object catalog snapshots,
@@ -47,7 +51,10 @@ Run from the repository root:
   make verify_audit
 This checks SHA256SUMS.txt, rebuilds the pure-Rust structural Verilog
 simulator/certifier, re-simulates every netlist/vector pair, re-verifies every
-Landauer certificate, and diffs simulator output against expected/.
+Landauer certificate, diffs simulator output against expected/, re-runs the
+bundled pure-Rust proof tools, and checks the bundled multiparty_screen
+kernel receipts (operators/labels/miss^2, enc_rev faithful and zero
+wrong-key collisions, revcheck and rewind max|delta| 0).
 EOF
 (
   cd "$OUT"

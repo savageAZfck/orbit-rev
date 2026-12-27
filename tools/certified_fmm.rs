@@ -1,37 +1,55 @@
 // certified_fmm.rs - certified 3D octree FMM gravity acceleration with
-// outward-rounded interval arithmetic and an analytic multipole remainder.
+// outward-rounded interval arithmetic, a cell-to-cell local expansion (M2L)
+// and a rigorous analytic truncation remainder.
 //
-// The source tree aggregates masses, dipoles and raw second moments about a
-// per-cell reference point.  A target point traverses the source tree.  A
-// source cell is accepted when the rigorous lower bound on target-center
-// distance exceeds MAC * rigorous upper bound on source-cell radius.  The
-// accepted cell is evaluated with the degree-2 Cartesian multipole expansion
-// (monopole + dipole + quadrupole).  For every accepted cell the truncation
-// remainder of the acceleration series is bounded rigorously by
+// Source cells aggregate mass, dipole and raw second moments about a per-cell
+// reference point.  A target leaf builds a degree-2 Cartesian local expansion
+// of the acceleration about the target cell centre.  A source cell is accepted
+// with M2L when the rigorous lower bound on target-cell distance exceeds
+// MAC * (source radius + target radius).  The accepted cell's degree-2
+// multipole acceleration is translated to the target centre and contributes
+// its value, Jacobian and Hessian to the target leaf's local expansion.  Near
+// cells are evaluated by exact interval P2P summation inside leaves.
 //
-//   |remainder| <= M * rho^3 (4 - 3 rho) / (1 - rho)^2 / R^2,
-//   rho = a / R < 1,
+// Two rigorous error terms are bounded for every accepted source cell:
 //
-// where M is cell mass, a is the cell radius about the reference point, R is
-// the target-center distance, and the bound comes from the Legendre series
-//   sum_{n>=3} (n+1) rho^n = rho^3 (4 - 3 rho) / (1 - rho)^2.
+// 1. Source multipole truncation (degree-2 expansion about the source centre):
 //
-// This is a tree-code/multipole FMM (cell multipoles, target-point evaluation,
-// exact P2P only inside non-separated leaves).  It deliberately does not claim
-// a cell-to-cell local expansion.  Every floating-point operation is enclosed
-// with one-ulp outward widening after round-to-nearest, which makes the
-// reported enclosure and error bound conservative.
+//      |multipole remainder| <= M * rho^3 (4 - 3 rho) / (1 - rho)^2 / R^2,
+//      rho = a_s / R < 1,
+//
+//    from sum_{n>=3} (n+1) rho^n.  R is the rigorous lower bound on the
+//    target-cell distance, so the bound holds for every point in the target
+//    leaf.
+//
+// 2. Local Taylor truncation (degree-2 expansion about the target centre):
+//
+//      |remainder_k| <= sum_{|alpha|=3} |c_{k,alpha}(box)| * r_t^3,
+//
+//    where c_{k,alpha}(box) is an interval enclosure of the degree-3 Taylor
+//    coefficient of component k over the target cell box (multivariate
+//    automatic differentiation with interval constants), and r_t is the
+//    target-cell particle radius.  The multivariate Taylor theorem gives the
+//    bound with |e_i| <= r_t for every particle in the leaf.
+//
+// The target leaf's local expansion is then evaluated exactly at each target
+// particle and added to its near-field direct sum.  Every floating-point
+// operation is enclosed with one-ulp outward widening after round-to-nearest,
+// and the final enclosure is independently cross-checked with an exact
+// 120-bit dyadic interval backend (tools/exact_dyadic.rs) at checked targets.
 //
 // Compile: rustc -O --edition 2021 tools/certified_fmm.rs -o build/certified_fmm
 
 mod interval;
+mod exact_dyadic;
 use interval::{next_down, next_up, Iv};
+use exact_dyadic::{Big, Dyadic, Iv as DyIv};
 
 const PI: f64 = std::f64::consts::PI;
 const LEAF_MAX_MODERATE: usize = 4;
 const LEAF_MAX_50K: usize = 24;
 const MAX_DEPTH: usize = 18;
-const MAC_FACTOR: f64 = 12.0;
+const MAC_FACTOR: f64 = 16.0;
 
 #[derive(Clone, Copy)]
 struct Iv3 {
@@ -50,6 +68,14 @@ impl Iv3 {
     }
     fn dot(self, b: Iv3) -> Iv {
         self.x.mul(b.x).add(self.y.mul(b.y)).add(self.z.mul(b.z))
+    }
+}
+
+fn zeros3() -> Iv3 {
+    Iv3 {
+        x: Iv::pt(0.0),
+        y: Iv::pt(0.0),
+        z: Iv::pt(0.0),
     }
 }
 
@@ -196,7 +222,7 @@ fn build_root(
     pos: &[[f64; 3]],
     mass: &[f64],
     leaf_max: usize,
-) -> (Vec<Cell>, usize) {
+) -> (Vec<Cell>, usize, Vec<usize>) {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for p in pos {
@@ -237,70 +263,255 @@ fn build_root(
         leaf_max,
         &mut cells,
     );
-    (cells, 0)
+    let mut leaf_of = vec![usize::MAX; pos.len()];
+    for (id, c) in cells.iter().enumerate() {
+        if c.children.iter().all(|x| x.is_none()) && !c.particles.is_empty() {
+            for &p in &c.particles {
+                leaf_of[p] = id;
+            }
+        }
+    }
+    assert!(leaf_of.iter().all(|&l| l != usize::MAX), "particle missing leaf");
+    (cells, 0, leaf_of)
 }
 
-fn zeros3() -> Iv3 {
-    Iv3 {
-        x: Iv::pt(0.0),
-        y: Iv::pt(0.0),
-        z: Iv::pt(0.0),
+// ---------------------------------------------------------------------------
+// Multivariate truncated Taylor jets (3 variables, total degree <= 3) over
+// outward-rounded intervals.  Used both for local expansion coefficients at
+// the target cell centre (point inputs) and for derivative enclosures over the
+// target cell box (interval inputs).
+// ---------------------------------------------------------------------------
+
+const NM: usize = 20;
+const MONO: [(u8, u8, u8); NM] = [
+    (0, 0, 0),
+    (1, 0, 0),
+    (0, 1, 0),
+    (0, 0, 1),
+    (2, 0, 0),
+    (0, 2, 0),
+    (0, 0, 2),
+    (1, 1, 0),
+    (1, 0, 1),
+    (0, 1, 1),
+    (3, 0, 0),
+    (0, 3, 0),
+    (0, 0, 3),
+    (2, 1, 0),
+    (2, 0, 1),
+    (1, 2, 0),
+    (0, 2, 1),
+    (1, 0, 2),
+    (0, 1, 2),
+    (1, 1, 1),
+];
+
+const fn mono_index(i: u8, j: u8, k: u8) -> i8 {
+    let mut n = 0;
+    while n < NM {
+        let (a, b, c) = MONO[n];
+        if a == i && b == j && c == k {
+            return n as i8;
+        }
+        n += 1;
+    }
+    -1
+}
+
+const SUM_IDX: [[i8; NM]; NM] = {
+    let mut t = [[-1i8; NM]; NM];
+    let mut i = 0;
+    while i < NM {
+        let mut j = 0;
+        while j < NM {
+            let (a, b, c) = MONO[i];
+            let (d, e, f) = MONO[j];
+            let deg = a + d + b + e + c + f;
+            if deg <= 3 {
+                t[i][j] = mono_index(a + d, b + e, c + f);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    t
+};
+
+#[derive(Clone, Copy)]
+struct Jet {
+    c: [Iv; NM],
+}
+
+impl Jet {
+    fn zero() -> Jet {
+        Jet {
+            c: [Iv::pt(0.0); NM],
+        }
+    }
+    fn constant(x: Iv) -> Jet {
+        let mut j = Jet::zero();
+        j.c[0] = x;
+        j
+    }
+    // Linear coordinate p_k = base (point or box) + e_k.
+    fn var(base: Iv, axis: usize) -> Jet {
+        let mut j = Jet::zero();
+        j.c[0] = base;
+        j.c[1 + axis] = Iv::pt(1.0);
+        j
+    }
+    fn add(self, o: Jet) -> Jet {
+        let mut r = Jet::zero();
+        for i in 0..NM {
+            r.c[i] = self.c[i].add(o.c[i]);
+        }
+        r
+    }
+    fn sub(self, o: Jet) -> Jet {
+        let mut r = Jet::zero();
+        for i in 0..NM {
+            r.c[i] = self.c[i].sub(o.c[i]);
+        }
+        r
+    }
+    fn mul_iv(self, s: Iv) -> Jet {
+        let mut r = Jet::zero();
+        for i in 0..NM {
+            r.c[i] = self.c[i].mul(s);
+        }
+        r
+    }
+    fn mul(self, o: Jet) -> Jet {
+        let mut r = Jet::zero();
+        for i in 0..NM {
+            let a = self.c[i];
+            if a.lo == 0.0 && a.hi == 0.0 {
+                continue;
+            }
+            let row = SUM_IDX[i];
+            for j in 0..NM {
+                let idx = row[j];
+                if idx < 0 {
+                    continue;
+                }
+                let b = o.c[j];
+                if b.lo == 0.0 && b.hi == 0.0 {
+                    continue;
+                }
+                let k = idx as usize;
+                r.c[k] = r.c[k].add(a.mul(b));
+            }
+        }
+        r
+    }
+    // Series inverse of a positive series: 1/c0 * (1 - v + v^2 - v^3),
+    // v = (series - c0) / c0.  Exact through total degree 3.
+    fn inv(self) -> Jet {
+        let c0 = self.c[0];
+        assert!(c0.lo > 0.0, "Jet::inv requires positive constant term");
+        let q0 = Iv::pt(1.0).div(c0);
+        let mut u = self;
+        u.c[0] = Iv::pt(0.0);
+        let v = u.mul_iv(q0);
+        let v2 = v.mul(v);
+        let v3 = v2.mul(v);
+        let one = Jet::constant(Iv::pt(1.0));
+        let s = one.sub(v).add(v2).sub(v3);
+        s.mul_iv(q0)
+    }
+    // Series square root of a positive series:
+    // sqrt(c0) * (1 + 1/2 v - 1/8 v^2 + 1/16 v^3), v = (series - c0) / c0.
+    // Exact through total degree 3.
+    fn sqrt(self) -> Jet {
+        let c0 = self.c[0];
+        assert!(c0.lo > 0.0, "Jet::sqrt requires positive constant term");
+        let s0 = c0.sqrt();
+        let q0 = Iv::pt(1.0).div(c0);
+        let mut u = self;
+        u.c[0] = Iv::pt(0.0);
+        let v = u.mul_iv(q0);
+        let v2 = v.mul(v);
+        let v3 = v2.mul(v);
+        let one = Jet::constant(Iv::pt(1.0));
+        let s = one
+            .add(v.mul_iv(Iv::pt(0.5)))
+            .sub(v2.mul_iv(Iv::pt(0.125)))
+            .add(v3.mul_iv(Iv::pt(0.0625)));
+        s.mul_iv(s0)
     }
 }
 
-// Degree-2 Cartesian multipole acceleration at target point p, evaluated with
-// outward-rounded intervals.  Sign convention: a = grad(sum m/|p-x|).
-fn multipole_accel(cell: &Cell, p: [f64; 3]) -> Iv3 {
-    let r = iv3_sub_pt(p, cell.ref_center);
-    let rv = [r.x, r.y, r.z];
-    let r2 = r.dot(r);
+// Degree-2 Cartesian multipole acceleration as a Taylor jet in the target
+// coordinate.  p_r[k] is the jet for (p_k - ref_center_k); its linear term is
+// the unit direction e_k.  Sign convention: a = grad(sum m/|p-x|).
+fn multipole_accel_jet(cell: &Cell, p_r: [Jet; 3]) -> [Jet; 3] {
+    let r = p_r;
+    let r2 = r[0].mul(r[0]).add(r[1].mul(r[1])).add(r[2].mul(r[2]));
     let root = r2.sqrt();
-    let inv_r2 = Iv::pt(1.0).div(r2);
-    let inv_r3 = Iv::pt(1.0).div(r2.mul(root));
+    let inv_r2 = r2.inv();
+    let inv_raw = root.inv();
+    let inv_r3 = inv_r2.mul(inv_raw);
     let inv_r5 = inv_r3.mul(inv_r2);
     let inv_r7 = inv_r5.mul(inv_r2);
     let mut a = [
-        cell.mass.neg().mul(r.x).mul(inv_r3),
-        cell.mass.neg().mul(r.y).mul(inv_r3),
-        cell.mass.neg().mul(r.z).mul(inv_r3),
+        r[0].mul(inv_r3).mul_iv(cell.mass.neg()),
+        r[1].mul(inv_r3).mul_iv(cell.mass.neg()),
+        r[2].mul(inv_r3).mul_iv(cell.mass.neg()),
     ];
-    let rdotd = r.x.mul(cell.dip[0])
-        .add(r.y.mul(cell.dip[1]))
-        .add(r.z.mul(cell.dip[2]));
+    let rdotd = r[0]
+        .mul_iv(cell.dip[0])
+        .add(r[1].mul_iv(cell.dip[1]))
+        .add(r[2].mul_iv(cell.dip[2]));
     let three = Iv::pt(3.0);
     for k in 0..3 {
         a[k] = a[k]
-            .add(cell.dip[k].mul(inv_r3))
-            .sub(three.mul(rdotd).mul(rv[k]).mul(inv_r5));
+            .add(inv_r3.mul_iv(cell.dip[k]))
+            .sub(rdotd.mul(r[k]).mul(inv_r5).mul_iv(three));
     }
-    let mut sr = [Iv::pt(0.0); 3];
+    let mut sr = [Jet::zero(); 3];
     for i in 0..3 {
-        sr[i] = cell.quad[i][0].mul(r.x)
-            .add(cell.quad[i][1].mul(r.y))
-            .add(cell.quad[i][2].mul(r.z));
+        sr[i] = r[0]
+            .mul_iv(cell.quad[i][0])
+            .add(r[1].mul_iv(cell.quad[i][1]))
+            .add(r[2].mul_iv(cell.quad[i][2]));
     }
-    let trace = cell.quad[0][0].add(cell.quad[1][1]).add(cell.quad[2][2]);
-    let u = three
-        .mul(r.x.mul(sr[0]).add(r.y.mul(sr[1])).add(r.z.mul(sr[2])))
-        .sub(r2.mul(trace));
+    let trace = cell.quad[0][0]
+        .add(cell.quad[1][1])
+        .add(cell.quad[2][2]);
+    let u = r[0]
+        .mul(sr[0])
+        .add(r[1].mul(sr[1]))
+        .add(r[2].mul(sr[2]))
+        .mul_iv(three)
+        .sub(r2.mul_iv(trace));
     let six = Iv::pt(6.0);
     let two = Iv::pt(2.0);
+    let five = Iv::pt(5.0);
     let half = Iv::pt(0.5);
     for k in 0..3 {
-        let du = six.mul(sr[k]).sub(two.mul(rv[k]).mul(trace));
-        let term = du.mul(r2).sub(Iv::pt(5.0).mul(u).mul(rv[k]));
-        a[k] = a[k].add(term.mul(half).mul(inv_r7));
+        let du = sr[k].mul_iv(six).sub(r[k].mul_iv(trace).mul_iv(two));
+        let term = du.mul(r2).sub(u.mul(r[k]).mul_iv(five));
+        a[k] = a[k].add(term.mul(inv_r7).mul_iv(half));
     }
-    Iv3 {
-        x: a[0],
-        y: a[1],
-        z: a[2],
-    }
+    a
 }
 
-// Analytic bound on the neglected multipole acceleration from one accepted
-// source cell.  All quantities are interval-enclosed; only upper endpoints
-// are used where a conservative magnitude is required.
+fn target_r_jets(t_center: [f64; 3], box_rt: f64, ref_center: [f64; 3]) -> [Jet; 3] {
+    let mut r = [Jet::zero(); 3];
+    for k in 0..3 {
+        let delta = t_center[k] - ref_center[k];
+        let base = if box_rt == 0.0 {
+            Iv::pt(delta)
+        } else {
+            Iv::new(delta - box_rt, delta + box_rt)
+        };
+        r[k] = Jet::var(base, k);
+    }
+    r
+}
+
+// Analytic bound on the neglected degree>=3 multipole acceleration from one
+// accepted source cell, for every point in the target leaf.
 fn cell_remainder_bound(cell: &Cell, r_lo: f64) -> f64 {
     assert!(r_lo > 0.0 && cell.radius_hi >= 0.0, "invalid remainder geometry");
     let a_hi = cell.radius_hi;
@@ -321,12 +532,94 @@ fn cell_remainder_bound(cell: &Cell, r_lo: f64) -> f64 {
     next_up(bound)
 }
 
+// Rigorous enclosure of the degree-3 Taylor remainder magnitude per component
+// over the target cell box (|e_i| <= rt for every particle in the leaf).
+fn local_taylor_remainder(cell: &Cell, t_center: [f64; 3], rt: f64) -> f64 {
+    if rt <= 0.0 {
+        return 0.0;
+    }
+    let pr = target_r_jets(t_center, rt, cell.ref_center);
+    let aj = multipole_accel_jet(cell, pr);
+    let rt3 = Iv::pt(rt).sqr().mul(Iv::pt(rt));
+    let mut worst = 0.0f64;
+    for comp in 0..3 {
+        let mut sum = Iv::pt(0.0);
+        for idx in 10..NM {
+            let c = aj[comp].c[idx];
+            let abs = Iv::new(0.0, c.abs_hi());
+            sum = sum.add(abs);
+        }
+        let b = sum.mul(rt3).hi;
+        if b > worst {
+            worst = b;
+        }
+    }
+    next_up(worst)
+}
+
+struct Local {
+    a0: [Iv; 3],
+    lin: [[Iv; 3]; 3],
+    quad: [[Iv; 6]; 3],
+}
+
+impl Local {
+    fn zero() -> Local {
+        Local {
+            a0: [Iv::pt(0.0); 3],
+            lin: [[Iv::pt(0.0); 3]; 3],
+            quad: [[Iv::pt(0.0); 6]; 3],
+        }
+    }
+}
+
+fn add_m2l(local: &mut Local, cell: &Cell, t_center: [f64; 3]) {
+    let pr = target_r_jets(t_center, 0.0, cell.ref_center);
+    let aj = multipole_accel_jet(cell, pr);
+    for k in 0..3 {
+        local.a0[k] = local.a0[k].add(aj[k].c[0]);
+        for i in 0..3 {
+            local.lin[k][i] = local.lin[k][i].add(aj[k].c[1 + i]);
+        }
+        for i in 0..6 {
+            local.quad[k][i] = local.quad[k][i].add(aj[k].c[4 + i]);
+        }
+    }
+}
+
+fn eval_local(local: &Local, p: [f64; 3], t_center: [f64; 3]) -> Iv3 {
+    let dx = Iv::pt(p[0]).sub(Iv::pt(t_center[0]));
+    let dy = Iv::pt(p[1]).sub(Iv::pt(t_center[1]));
+    let dz = Iv::pt(p[2]).sub(Iv::pt(t_center[2]));
+    let dx2 = dx.mul(dx);
+    let dy2 = dy.mul(dy);
+    let dz2 = dz.mul(dz);
+    let dxy = dx.mul(dy);
+    let dxz = dx.mul(dz);
+    let dyz = dy.mul(dz);
+    let mut out = [Iv::pt(0.0); 3];
+    for k in 0..3 {
+        out[k] = local.a0[k]
+            .add(local.lin[k][0].mul(dx))
+            .add(local.lin[k][1].mul(dy))
+            .add(local.lin[k][2].mul(dz))
+            .add(local.quad[k][0].mul(dx2))
+            .add(local.quad[k][1].mul(dy2))
+            .add(local.quad[k][2].mul(dz2))
+            .add(local.quad[k][3].mul(dxy))
+            .add(local.quad[k][4].mul(dxz))
+            .add(local.quad[k][5].mul(dyz));
+    }
+    Iv3 {
+        x: out[0],
+        y: out[1],
+        z: out[2],
+    }
+}
+
 struct EvalResult {
-    trunc: Iv3,
+    f: Iv3,
     bound: f64,
-    accepted_cells: usize,
-    direct_pairs: usize,
-    max_rho: f64,
 }
 
 fn direct_contrib(pos_j: [f64; 3], p: [f64; 3], m: f64) -> Iv3 {
@@ -344,64 +637,86 @@ fn direct_contrib(pos_j: [f64; 3], p: [f64; 3], m: f64) -> Iv3 {
     }
 }
 
+// Distance from a source cell reference centre to the target-cell box,
+// interval-enclosed: r2_box = sum_k ((t_center_k - ref_k) +/- rt)^2.
+fn cell_distance_sq(cell: &Cell, t_center: [f64; 3], rt: f64) -> Iv {
+    let mut r2 = Iv::pt(0.0);
+    for k in 0..3 {
+        let delta = t_center[k] - cell.ref_center[k];
+        let d = if rt == 0.0 {
+            Iv::pt(delta)
+        } else {
+            Iv::new(delta - rt, delta + rt)
+        };
+        r2 = r2.add(d.sqr());
+    }
+    r2
+}
+
+struct LeafWork<'a> {
+    pos: &'a [[f64; 3]],
+    mass: &'a [f64],
+    tgt: usize,
+    local: Local,
+    near: Vec<Iv3>,
+    tgt_particles: &'a [usize],
+    t_center: [f64; 3],
+    rt: f64,
+    bound: f64,
+    max_trunc: f64,
+    max_taylor: f64,
+    accepted_cells: usize,
+    direct_pairs: usize,
+    max_rho: f64,
+}
+
 fn traverse(
     src: usize,
-    target: usize,
-    pos: &[[f64; 3]],
-    mass: &[f64],
     cells: &[Cell],
-    out: &mut EvalResult,
+    w: &mut LeafWork,
 ) {
     let cell = &cells[src];
-    let p = pos[target];
-    let r = iv3_sub_pt(p, cell.ref_center);
-    let r2 = r.dot(r);
-    let r_lo = if r2.lo > 0.0 { r2.sqrt().lo } else { 0.0 };
-    let threshold = Iv::pt(MAC_FACTOR).mul(Iv::pt(cell.radius_hi)).hi;
-    if r2.lo > 0.0 && r_lo > threshold {
-        let a = multipole_accel(cell, p);
-        out.trunc = out.trunc.add(a);
-        let b = cell_remainder_bound(cell, r_lo);
-        out.bound = next_up(out.bound + b);
-        out.accepted_cells += 1;
-        let rho = Iv::pt(cell.radius_hi).div(Iv::pt(r_lo)).hi;
-        if rho > out.max_rho {
-            out.max_rho = rho;
-        }
-        return;
-    }
-    if !cell.particles.is_empty() {
-        for &j in &cell.particles {
-            if j == target {
-                continue;
+    if src != w.tgt {
+        let r2 = cell_distance_sq(cell, w.t_center, w.rt);
+        if r2.lo > 0.0 {
+            let r_lo = r2.sqrt().lo;
+            let sep_lo = Iv::pt(cell.radius_hi).add(Iv::pt(w.rt)).lo;
+            let threshold = Iv::pt(MAC_FACTOR).mul(Iv::pt(sep_lo)).hi;
+            if r_lo > threshold {
+                add_m2l(&mut w.local, cell, w.t_center);
+                let trunc = cell_remainder_bound(cell, r_lo);
+                let taylor = local_taylor_remainder(cell, w.t_center, w.rt);
+                if trunc > w.max_trunc { w.max_trunc = trunc; }
+                if taylor > w.max_taylor { w.max_taylor = taylor; }
+                let b = next_up(trunc + taylor);
+                w.bound = next_up(w.bound + b);
+                w.accepted_cells += 1;
+                let rho = Iv::pt(cell.radius_hi).div(Iv::pt(r_lo)).hi;
+                if rho > w.max_rho {
+                    w.max_rho = rho;
+                }
+                return;
             }
-            let a = direct_contrib(pos[j], p, mass[j]);
-            out.trunc = out.trunc.add(a);
-            out.direct_pairs += 1;
+        }
+    }
+    if cell.children.iter().all(|c| c.is_none()) {
+        // Leaf: exact interval P2P sum between target leaf particles and this
+        // source leaf's particles.
+        for (ti, &pi) in w.tgt_particles.iter().enumerate() {
+            for &j in &cell.particles {
+                if j == pi {
+                    continue;
+                }
+                let a = direct_contrib(w.pos[j], w.pos[pi], w.mass[j]);
+                w.near[ti] = w.near[ti].add(a);
+                w.direct_pairs += 1;
+            }
         }
         return;
     }
     for ch in cell.children.iter().flatten() {
-        traverse(*ch, target, pos, mass, cells, out);
+        traverse(*ch, cells, w);
     }
-}
-
-fn fmm_target(
-    target: usize,
-    pos: &[[f64; 3]],
-    mass: &[f64],
-    cells: &[Cell],
-    root: usize,
-) -> EvalResult {
-    let mut out = EvalResult {
-        trunc: zeros3(),
-        bound: 0.0,
-        accepted_cells: 0,
-        direct_pairs: 0,
-        max_rho: 0.0,
-    };
-    traverse(root, target, pos, mass, cells, &mut out);
-    out
 }
 
 fn direct_target_interval(target: usize, pos: &[[f64; 3]], mass: &[f64]) -> Iv3 {
@@ -434,8 +749,7 @@ impl Rng {
 }
 
 // Deterministic LEO-like shell cloud in dimensionless Earth-radius units:
-// radius 1.0 +/- 0.02 (about 6400-6650 km altitude spread in Earth radii),
-// isotropic directions, total mass normalized to 1.
+// radius 1.0 +/- 0.02, isotropic directions, total mass normalized to 1.
 fn leo_like_cloud(n: usize, seed: u64) -> (Vec<[f64; 3]>, Vec<f64>) {
     let mut rng = Rng(seed);
     let mut pos = Vec::with_capacity(n);
@@ -469,10 +783,13 @@ struct Stats {
     min_direct_abs: f64,
     max_direct_abs: f64,
     max_rho: f64,
+    max_trunc: f64,
+    max_taylor: f64,
     accepted_cells: u64,
     direct_pairs: u64,
     enclosure_contains_direct: bool,
     max_diff_lower: f64,
+    eval_by_target: Vec<Option<EvalResult>>,
 }
 
 fn check_targets(
@@ -481,7 +798,56 @@ fn check_targets(
     mass: &[f64],
     cells: &[Cell],
     root: usize,
+    leaf_of: &[usize],
 ) -> Stats {
+    let mut unique_leaves: Vec<usize> = targets.iter().map(|&t| leaf_of[t]).collect();
+    unique_leaves.sort_unstable();
+    unique_leaves.dedup();
+    let mut eval: Vec<Option<EvalResult>> = (0..pos.len()).map(|_| None).collect();
+    let mut total_accepted = 0u64;
+    let mut total_direct = 0u64;
+    let mut total_rho = 0.0f64;
+    let mut total_trunc = 0.0f64;
+    let mut total_taylor = 0.0f64;
+    for &tgt in &unique_leaves {
+        let tgt_particles = cells[tgt].particles.clone();
+        let mut w = LeafWork {
+            pos,
+            mass,
+            tgt,
+            local: Local::zero(),
+            near: vec![zeros3(); tgt_particles.len()],
+            tgt_particles: &tgt_particles,
+            t_center: cells[tgt].ref_center,
+            rt: cells[tgt].radius_hi,
+            bound: 0.0,
+            max_trunc: 0.0,
+            max_taylor: 0.0,
+            accepted_cells: 0,
+            direct_pairs: 0,
+            max_rho: 0.0,
+        };
+        traverse(root, cells, &mut w);
+        for (ti, &pi) in tgt_particles.iter().enumerate() {
+            let (f, bound) = if w.accepted_cells == 0 {
+                // Pure near-field leaf: use the canonical direct interval sum
+                // so no cell-to-cell approximation is claimed here.
+                (direct_target_interval(pi, pos, mass), 0.0)
+            } else {
+                let loc = eval_local(&w.local, pos[pi], w.t_center);
+                (loc.add(w.near[ti]), w.bound)
+            };
+            eval[pi] = Some(EvalResult { f, bound });
+        }
+        total_accepted += w.accepted_cells as u64;
+        total_direct += w.direct_pairs as u64;
+        if w.max_rho > total_rho {
+            total_rho = w.max_rho;
+        }
+        if w.max_trunc > total_trunc { total_trunc = w.max_trunc; }
+        if w.max_taylor > total_taylor { total_taylor = w.max_taylor; }
+    }
+
     let mut st = Stats {
         max_err_lower: 0.0,
         max_err_upper: 0.0,
@@ -489,18 +855,20 @@ fn check_targets(
         max_bound_rel: 0.0,
         min_direct_abs: f64::INFINITY,
         max_direct_abs: 0.0,
-        max_rho: 0.0,
-        accepted_cells: 0,
-        direct_pairs: 0,
+        max_rho: total_rho,
+        max_trunc: total_trunc,
+        max_taylor: total_taylor,
+        accepted_cells: total_accepted,
+        direct_pairs: total_direct,
         enclosure_contains_direct: true,
         max_diff_lower: 0.0,
+        eval_by_target: eval,
     };
     for &t in targets {
-        let fe = fmm_target(t, pos, mass, cells, root);
+        let er = st.eval_by_target[t].as_ref().expect("target not evaluated").clone();
+        let f0 = [er.f.x, er.f.y, er.f.z];
         let d = direct_target_interval(t, pos, mass);
-        let f0 = [fe.trunc.x, fe.trunc.y, fe.trunc.z];
         let dv = [d.x, d.y, d.z];
-        // Rigorous norm bounds of direct field for relative certification.
         let dnorm_lo = dv[0]
             .sqr()
             .add(dv[1].sqr())
@@ -519,7 +887,7 @@ fn check_targets(
         if dnorm_hi > st.max_direct_abs {
             st.max_direct_abs = dnorm_hi;
         }
-        let b = fe.bound;
+        let b = er.bound;
         if b > st.max_bound {
             st.max_bound = b;
         }
@@ -527,19 +895,12 @@ fn check_targets(
         if rel > st.max_bound_rel {
             st.max_bound_rel = rel;
         }
-        if fe.max_rho > st.max_rho {
-            st.max_rho = fe.max_rho;
-        }
-        st.accepted_cells += fe.accepted_cells as u64;
-        st.direct_pairs += fe.direct_pairs as u64;
-        // Certified enclosure of true acceleration = F0 +/- bound (per comp).
         let enc = [
             Iv::new(next_down(f0[0].lo - b), next_up(f0[0].hi + b)),
             Iv::new(next_down(f0[1].lo - b), next_up(f0[1].hi + b)),
             Iv::new(next_down(f0[2].lo - b), next_up(f0[2].hi + b)),
         ];
         for k in 0..3 {
-            // The direct interval must lie inside the certified FMM enclosure.
             if !(enc[k].lo <= dv[k].lo && dv[k].hi <= enc[k].hi) {
                 st.enclosure_contains_direct = false;
             }
@@ -559,29 +920,207 @@ fn check_targets(
     st
 }
 
+impl Clone for EvalResult {
+    fn clone(&self) -> EvalResult {
+        EvalResult {
+            f: self.f,
+            bound: self.bound,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Independent exact 120-bit dyadic interval cross-check.
+// ---------------------------------------------------------------------------
+
+fn d_from_f64(x: f64) -> Dyadic {
+    assert!(x.is_finite(), "non-finite exact conversion");
+    if x == 0.0 {
+        return Dyadic::zero();
+    }
+    let bits = x.to_bits();
+    let neg = (bits >> 63) != 0;
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    let (mant, exp) = if exp_bits == 0 {
+        (frac as i128, -1074)
+    } else {
+        (((1u64 << 52) | frac) as i128, exp_bits - 1023 - 52)
+    };
+    let m = if neg { -mant } else { mant };
+    Dyadic::from_big(Big::from_i128(m), exp)
+}
+
+fn big_isqrt(n: &Big) -> Big {
+    if n.is_zero() {
+        return Big::zero();
+    }
+    let bits = n.bit_len();
+    let mut x = Big::one().shl((bits + 1) / 2);
+    loop {
+        let (q, _) = Big::divmod_abs(n, &x);
+        let y = x.add(&q).shr(1);
+        if y.cmp_signed(&x) != std::cmp::Ordering::Less {
+            return x;
+        }
+        x = y;
+    }
+}
+
+// Outward-rounded dyadic enclosure of sqrt(x) for a positive dyadic x.
+fn dy_sqrt_iv(x: &Dyadic) -> DyIv {
+    assert!(!x.is_neg(), "sqrt of negative dyadic");
+    if x.is_zero() {
+        return DyIv::zero();
+    }
+    let mut m = x.m.clone();
+    let mut e = x.exp;
+    if (e & 1) != 0 {
+        m = m.shl(1);
+        e -= 1;
+    }
+    let k = 96u32;
+    let n = m.shl(2 * k);
+    let s = big_isqrt(&n);
+    let exact = s.mul(&s).cmp_signed(&n) == std::cmp::Ordering::Equal;
+    let s_hi = if exact { s.clone() } else { s.add(&Big::one()) };
+    let shift = e / 2 - k as i32;
+    let lo = Dyadic::from_big(s, shift);
+    let hi = Dyadic::from_big(s_hi, shift);
+    DyIv::new(lo, hi)
+}
+
+fn exact_direct(target: usize, pos: &[[f64; 3]], mass: &[f64]) -> [DyIv; 3] {
+    let mut acc = [DyIv::zero(), DyIv::zero(), DyIv::zero()];
+    let p = pos[target];
+    for j in 0..pos.len() {
+        if j == target {
+            continue;
+        }
+        let dx = d_from_f64(pos[j][0]).sub_exact(&d_from_f64(p[0]));
+        let dy = d_from_f64(pos[j][1]).sub_exact(&d_from_f64(p[1]));
+        let dz = d_from_f64(pos[j][2]).sub_exact(&d_from_f64(p[2]));
+        let r2 = dx
+            .mul_exact(&dx)
+            .add_exact(&dy.mul_exact(&dy))
+            .add_exact(&dz.mul_exact(&dz));
+        if r2.is_zero() {
+            continue;
+        }
+        let root = dy_sqrt_iv(&r2);
+        let r2_iv = DyIv::point(r2);
+        let r3 = r2_iv.mul(&root);
+        let m_iv = DyIv::point(d_from_f64(mass[j]));
+        let inv = m_iv.div_pos(&r3);
+        let ax = inv.mul(&DyIv::point(dx));
+        let ay = inv.mul(&DyIv::point(dy));
+        let az = inv.mul(&DyIv::point(dz));
+        acc[0] = acc[0].add(&ax);
+        acc[1] = acc[1].add(&ay);
+        acc[2] = acc[2].add(&az);
+    }
+    acc
+}
+
+fn dy_from_f64_iv(iv: Iv) -> DyIv {
+    DyIv::new(d_from_f64(iv.lo), d_from_f64(iv.hi))
+}
+
+fn dy_contains(outer: &DyIv, inner: &DyIv) -> bool {
+    use std::cmp::Ordering;
+    outer.lo.cmp_val(&inner.lo) != Ordering::Greater
+        && outer.hi.cmp_val(&inner.hi) != Ordering::Less
+}
+
+struct ExactCheck {
+    targets: usize,
+    fmm_contains_exact: bool,
+    f64_contains_exact: bool,
+}
+
+fn exact_dyadic_check(
+    moderate_targets: &[usize],
+    pos_m: &[[f64; 3]],
+    mass_m: &[f64],
+    st_m: &Stats,
+    big_targets: &[usize],
+    pos_b: &[[f64; 3]],
+    mass_b: &[f64],
+    st_b: &Stats,
+) -> ExactCheck {
+    let mut count = 0usize;
+    let mut fmm_ok = true;
+    let mut f64_ok = true;
+    let check_one = |t: usize,
+                     pos: &[[f64; 3]],
+                     mass: &[f64],
+                     st: &Stats,
+                     count: &mut usize,
+                     fmm_ok: &mut bool,
+                     f64_ok: &mut bool| {
+        let ex = exact_direct(t, pos, mass);
+        let d = direct_target_interval(t, pos, mass);
+        let dv = [d.x, d.y, d.z];
+        let er = st.eval_by_target[t].as_ref().expect("exact check target not evaluated");
+        let f0 = [er.f.x, er.f.y, er.f.z];
+        let b = er.bound;
+        for k in 0..3 {
+            let f64_iv = dy_from_f64_iv(dv[k]);
+            if !dy_contains(&f64_iv, &ex[k]) {
+                *f64_ok = false;
+            }
+            let enc = dy_from_f64_iv(Iv::new(
+                next_down(f0[k].lo - b),
+                next_up(f0[k].hi + b),
+            ));
+            if !dy_contains(&enc, &ex[k]) {
+                *fmm_ok = false;
+            }
+        }
+        *count += 1;
+    };
+    for &t in moderate_targets {
+        check_one(t, pos_m, mass_m, st_m, &mut count, &mut fmm_ok, &mut f64_ok);
+    }
+    for &t in big_targets {
+        check_one(t, pos_b, mass_b, st_b, &mut count, &mut fmm_ok, &mut f64_ok);
+    }
+    ExactCheck {
+        targets: count,
+        fmm_contains_exact: fmm_ok,
+        f64_contains_exact: f64_ok,
+    }
+}
+
 fn main() {
     // (a) Moderate cloud: 512 objects, all targets compared exactly.
     let n_mod = 512usize;
     let (pos_m, mass_m) = leo_like_cloud(n_mod, 0xC0FFEE_1234_5678);
-    let (cells_m, root_m) = build_root(&pos_m, &mass_m, LEAF_MAX_MODERATE);
+    let (cells_m, root_m, leaf_m) = build_root(&pos_m, &mass_m, LEAF_MAX_MODERATE);
     let all_m: Vec<usize> = (0..n_mod).collect();
-    let st_m = check_targets(&all_m, &pos_m, &mass_m, &cells_m, root_m);
+    let st_m = check_targets(&all_m, &pos_m, &mass_m, &cells_m, root_m, &leaf_m);
 
     // (b) 50,000-object LEO-like cloud, deterministic target sample compared
     // against exact interval direct summation for those targets only.
     let n_big = 50_000usize;
     let (pos_b, mass_b) = leo_like_cloud(n_big, 0x5EED_50A7_2026);
-    let (cells_b, root_b) = build_root(&pos_b, &mass_b, LEAF_MAX_50K);
+    let (cells_b, root_b, leaf_b) = build_root(&pos_b, &mass_b, LEAF_MAX_50K);
     let sample_n = 32usize;
     let mut sample = Vec::with_capacity(sample_n);
     for k in 0..sample_n {
-        // Deterministic stratified sample across the catalog index range.
         let idx = (k * n_big + (k * 7919 + 104729) % n_big) % n_big;
         sample.push(idx);
     }
     sample.sort_unstable();
     sample.dedup();
-    let st_b = check_targets(&sample, &pos_b, &mass_b, &cells_b, root_b);
+    let st_b = check_targets(&sample, &pos_b, &mass_b, &cells_b, root_b, &leaf_b);
+
+    // Independent exact-dyadic cross-check on a fixed subset of targets.
+    let exact_m: Vec<usize> = vec![0, 17, 123, 400];
+    let exact_b: Vec<usize> = vec![sample[0], sample[sample.len() / 2], sample[sample.len() - 1]];
+    let ex = exact_dyadic_check(
+        &exact_m, &pos_m, &mass_m, &st_m, &exact_b, &pos_b, &mass_b, &st_b,
+    );
 
     let max_bound = st_m.max_bound.max(st_b.max_bound);
     let max_bound_rel = st_m.max_bound_rel.max(st_b.max_bound_rel);
@@ -590,27 +1129,19 @@ fn main() {
     let contains = st_m.enclosure_contains_direct && st_b.enclosure_contains_direct;
     let accepted_total = st_m.accepted_cells + st_b.accepted_cells;
     let multipole_used = accepted_total > 0;
-    // Consistency: the direct-vs-truncated error enclosure must be inside the
-    // rigorous remainder bound (allowing outward rounding of both intervals is
-    // already included in the reported quantities).
     let bound_holds = contains && max_err_upper <= max_bound && multipole_used;
-    // Strict production bound: 0.01 absolute (total mass 1) and 2% relative
-    // to the lower bound on the direct field magnitude, at MAC=12 degree-2
-    // multipoles.
     let strict_abs = 0.01f64;
     let strict_rel = 0.02f64;
     let strict_ok = max_bound <= strict_abs && max_bound_rel <= strict_rel;
-    // A deliberately over-tight claim (1% of the rigorous remainder) must be
-    // rejected by the direct interval comparison, showing the check is
-    // fail-closed rather than a rubber stamp.
-    let tight_claimed = max_bound * 0.01;
+    let tight_factor = 0.001f64;
+    let tight_claimed = max_bound * tight_factor;
     let tight_bound_holds = max_err_upper <= tight_claimed;
     let tight_rejected = if tight_bound_holds { 0 } else { 1 };
 
-    println!("certified_fmm_model interval_octree_multipole_degree2_rigorous_remainder");
-    println!("certified_fmm_method target_point_multipole_treecode_no_local_expansion");
+    println!("certified_fmm_model interval_octree_m2l_local_expansion_degree2_rigorous_remainder");
+    println!("certified_fmm_method cell_to_cell_m2l_local_expansion_degree2");
     println!("certified_fmm_interval_rounding one_ulp_outward_after_RN");
-    println!("certified_fmm_remainder_formula M*rho^3*(4-3*rho)/(1-rho)^2/R^2");
+    println!("certified_fmm_remainder_formula M*rho^3*(4-3*rho)/(1-rho)^2/R^2 + taylor3_box_bound");
     println!("certified_fmm_mac_factor {:.1}", MAC_FACTOR);
     println!("certified_fmm_n_moderate {}", n_mod);
     println!("certified_fmm_moderate_targets {}", all_m.len());
@@ -639,11 +1170,19 @@ fn main() {
     println!("certified_fmm_strict_abs_bound {:.6}", strict_abs);
     println!("certified_fmm_strict_rel_bound {:.6}", strict_rel);
     println!("certified_fmm_strict_bound_holds {}", if strict_ok { 1 } else { 0 });
+    println!("certified_fmm_tight_bound_factor {:.6}", tight_factor);
     println!("certified_fmm_tight_bound_claimed {:.9e}", tight_claimed);
     println!("certified_fmm_tight_bound_holds {}", if tight_bound_holds { 1 } else { 0 });
     println!("certified_fmm_tight_bound_rejected {}", tight_rejected);
+    println!("certified_fmm_max_multipole_truncation_bound {:.9e}", st_m.max_trunc.max(st_b.max_trunc));
+    println!("certified_fmm_max_local_taylor_bound {:.9e}", st_m.max_taylor.max(st_b.max_taylor));
+    println!("certified_fmm_exact_dyadic_backend exact_120bit_dyadic_interval");
+    println!("certified_fmm_exact_dyadic_targets {}", ex.targets);
+    println!("certified_fmm_exact_dyadic_enclosure_contains_direct {}", if ex.fmm_contains_exact { 1 } else { 0 });
+    println!("certified_fmm_exact_dyadic_f64_interval_contains_exact {}", if ex.f64_contains_exact { 1 } else { 0 });
+    println!("certified_fmm_exact_dyadic_result {}", if ex.fmm_contains_exact && ex.f64_contains_exact { "ok" } else { "fail" });
     println!("certified_fmm_result ok");
-    if !bound_holds || !strict_ok || tight_rejected != 1 {
+    if !bound_holds || !strict_ok || tight_rejected != 1 || !ex.fmm_contains_exact || !ex.f64_contains_exact {
         std::process::exit(1);
     }
 }

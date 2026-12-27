@@ -46,8 +46,11 @@ x 2 states = 48 propagated states.
 ## Notes / risks
 
 - Orekit uses EME2000 with IERS 2010 Earth orientation and DE440 Sun/Moon;
-  `tools/hifi_orbit.rs` uses J2000-style GMST and analytic Meeus Sun/Moon, so
-  residual differences include Earth-orientation and ephemeris model
-  differences, not just numerical error. The `nodrag` and `simple_exp` cases
-  isolate gravity/SRP/third-body and drag numerics when comparing.
+  `tools/hifi_orbit.rs` uses EME2000→ITRF IAU-1976 precession, four-term
+  IAU-1980 nutation and GAST Earth rotation plus analytic Meeus Sun/Moon, so
+  residual differences include nutation/UT1 and ephemeris model differences,
+  not just numerical error. Measured 24 h position RMS vs Orekit with this
+  frame model: 2.507 km (nodrag), 2.507 km (simple_exp), 5.047 km (NRLMSISE-00).
+  The `nodrag` and `simple_exp` cases isolate gravity/SRP/third-body and drag
+  numerics when comparing.
 - Re-run time is about 9 s with the prebuilt JRE/jars.

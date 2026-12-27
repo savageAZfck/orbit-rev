@@ -76,10 +76,10 @@ fn unstep_shard(s: &mut Vec<ObjState>) {
     }
 }
 
-fn parse_tle_dir(dir: &str, out: &mut Vec<(String, String, String, String)>) {
+fn parse_tle_dir(dir: &str, out: &mut Vec<(String, String, String, String)>) -> Result<(), String> {
     let rd = match fs::read_dir(Path::new(dir)) {
         Ok(r) => r,
-        Err(_) => return,
+        Err(_) => return Ok(()),
     };
     let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
     files.sort();
@@ -88,37 +88,50 @@ fn parse_tle_dir(dir: &str, out: &mut Vec<(String, String, String, String)>) {
         if !(name.ends_with(".tle") || name.ends_with(".txt")) {
             continue;
         }
-        let text = match fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
+        let text = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let lines: Vec<String> = text.replace('\r', "").lines().map(|s| s.to_string()).collect();
         let mut i = 0usize;
         while i + 1 < lines.len() {
             if lines[i].starts_with("1 ") && lines[i + 1].starts_with("2 ") {
                 let l1 = &lines[i];
                 let l2 = &lines[i + 1];
-                if l1.len() >= 63 && l2.len() >= 63 {
-                    let satnum = l1[2..7].trim().to_string();
-                    let objname = if i > 0 && !lines[i - 1].starts_with('1') && !lines[i - 1].starts_with('2') {
-                        lines[i - 1].trim().to_string()
-                    } else {
-                        satnum.clone()
-                    };
-                    out.push((satnum, objname, l1.clone(), l2.clone()));
+                if l1.len() < 63 || l2.len() < 63 {
+                    return Err(format!("short TLE line in {}", path.display()));
                 }
+                let satnum = l1[2..7].trim().to_string();
+                let objname = if i > 0 && !lines[i - 1].starts_with('1') && !lines[i - 1].starts_with('2') {
+                    lines[i - 1].trim().to_string()
+                } else {
+                    satnum.clone()
+                };
+                out.push((satnum, objname, l1.clone(), l2.clone()));
                 i += 2;
             } else {
                 i += 1;
             }
         }
     }
+    Ok(())
 }
 
-fn parse_catalog() -> Vec<ObjState> {
+fn tle_num(l: &str, a: usize, b: usize, field: &str) -> Result<f64, String> {
+    let s = l
+        .get(a..b)
+        .ok_or_else(|| format!("TLE short line for {field}"))?
+        .trim();
+    let v = s
+        .parse::<f64>()
+        .map_err(|_| format!("TLE malformed {field} field '{s}'"))?;
+    if !v.is_finite() {
+        return Err(format!("TLE non-finite {field} field '{s}'"));
+    }
+    Ok(v)
+}
+
+fn parse_catalog() -> Result<Vec<ObjState>, String> {
     let mut raw = Vec::new();
     for d in ["data/catalog", "data/debris_catalog"] {
-        parse_tle_dir(d, &mut raw);
+        parse_tle_dir(d, &mut raw)?;
     }
     let mut seen: BTreeMap<String, (String, String, String, String)> = BTreeMap::new();
     for (num, name, l1, l2) in raw {
@@ -132,22 +145,28 @@ fn parse_catalog() -> Vec<ObjState> {
     let _keys: HashSet<String> = seen.keys().cloned().collect();
     let mut out = Vec::with_capacity(seen.len());
     for (idx, (_k, (_num, _name, _l1, l2))) in seen.into_iter().enumerate() {
-        let num = |l: &str, a: usize, b: usize| -> i64 {
-            l.get(a..b).unwrap_or("").trim().parse::<f64>().unwrap_or(0.0).round() as i64
-        };
-        let inc_mdeg = num(&l2, 8, 16) * 1000;
-        let raan_mdeg = num(&l2, 17, 25) * 1000;
-        let ecc_digits: i64 = l2.get(26..33).unwrap_or("0000000").trim().parse().unwrap_or(0);
-        let argp_mdeg = num(&l2, 34, 42) * 1000;
-        let mean_anom_mdeg = num(&l2, 43, 51) * 1000;
-        let n_rev_micro = num(&l2, 52, 63) * 1000;
+        let inc_mdeg = tle_num(&l2, 8, 16, "inclination")?.round() as i64 * 1000;
+        let raan_mdeg = tle_num(&l2, 17, 25, "raan")?.round() as i64 * 1000;
+        let ecc_str = l2
+            .get(26..33)
+            .ok_or_else(|| "TLE short line for eccentricity".to_string())?
+            .trim();
+        if ecc_str.len() != 7 || !ecc_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("TLE malformed eccentricity field '{ecc_str}'"));
+        }
+        let ecc_digits: i64 = ecc_str
+            .parse()
+            .map_err(|_| format!("TLE malformed eccentricity field '{ecc_str}'"))?;
+        let argp_mdeg = tle_num(&l2, 34, 42, "argument of perigee")?.round() as i64 * 1000;
+        let mean_anom_mdeg = tle_num(&l2, 43, 51, "mean anomaly")?.round() as i64 * 1000;
+        let n_rev_micro = tle_num(&l2, 52, 63, "mean motion")?.round() as i64 * 1000;
         let p1 = inc_mdeg;
         let p2 = ecc_digits * 1000 + (raan_mdeg % 1000);
         let v1 = n_rev_micro;
         let v2 = argp_mdeg + mean_anom_mdeg;
         out.push(ObjState { id: idx as u32, p1, p2, v1, v2 });
     }
-    out
+    Ok(out)
 }
 
 fn shard_ranges(n: usize) -> Vec<(usize, usize)> {
@@ -284,7 +303,13 @@ fn lagrange_at_zero(xs: &[u64], ys: &[u64]) -> u64 {
 }
 
 fn main() {
-    let all = parse_catalog();
+    let all = match parse_catalog() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("catalog parse failed: {e}");
+            std::process::exit(1);
+        }
+    };
     if all.len() != 14577 {
         eprintln!("catalog count {} != 14577", all.len());
         std::process::exit(1);

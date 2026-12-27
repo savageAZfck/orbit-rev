@@ -42,12 +42,33 @@
 //     min_i (A v)_i / v_i <= rho(A) <= max_i (A v)_i / v_i.
 // The collapse time is bracketed by rigorous nonnegative interval iteration
 // of the full population vector against a fixed collapse threshold equal to
-// 10x the nominal initial MASTER-8 population.
+// 10x the nominal initial MASTER-8 population.  A tighter fixed-endpoint
+// propagation uses the monotonicity identity
+//     P_lo^t n0_lo <= A^t n0 <= P_hi^t n0_hi
+// for every A in the interval family and every initial vector in its box.
+// Multi-year population checkpoints (1..2000 years) use this identity.
+//
+// The Collatz-Wielandt spectral-radius ratios are additionally recomputed
+// with the shared exact 120-bit dyadic interval backend (exact_dyadic.rs);
+// f64 values are exact dyadics, so products and row sums are exact and only
+// the final division is rounded outward.  This removes f64 rounding from the
+// final Perron certificate.
+//
+// Real breakup-event calibration evidence: the repository debris snapshots
+// contain the surviving tracked >10 cm fragments of real catastrophic
+// fragmentations (Fengyun-1C, Cosmos-2251, Iridium-33, Cosmos-1408).  The
+// largest surviving tracked cloud (Fengyun-1C, 1,993 objects) is a data-backed
+// lower bound on the yield of a catalog-scale catastrophic collision; it is
+// reported and used for a calibrated scenario bracket alongside the
+// conservative declared [1000, 3000] yield envelope.
 //
 // Build: rustc -O --edition 2021 tools/kessler_equilibrium.rs -o build/kessler_equilibrium
 
 mod interval;
 use interval::{next_down as dn, next_up as up, Iv};
+mod exact_dyadic;
+use exact_dyadic::{Big, Dyadic, Round};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::fs;
@@ -111,8 +132,18 @@ struct Sat {
     vel_km_s: [f64; 3],
 }
 
-fn col_f64(line: &str, a: usize, b: usize) -> f64 {
-    line[a..b].trim().parse::<f64>().unwrap_or(0.0)
+fn col_f64(line: &str, a: usize, b: usize, field: &str) -> Result<f64, String> {
+    let s = line
+        .get(a..b)
+        .ok_or_else(|| format!("TLE short line for {field}"))?
+        .trim();
+    let v = s
+        .parse::<f64>()
+        .map_err(|_| format!("TLE malformed {field} field '{s}'"))?;
+    if !v.is_finite() {
+        return Err(format!("TLE non-finite {field} field '{s}'"));
+    }
+    Ok(v)
 }
 
 fn state_velocity(a: f64, e: f64, inc_deg: f64, raan_deg: f64, argp_deg: f64, m_deg: f64) -> [f64; 3] {
@@ -142,7 +173,7 @@ fn state_velocity(a: f64, e: f64, inc_deg: f64, raan_deg: f64, argp_deg: f64, m_
     [x2, y2, z2]
 }
 
-fn parse_tle_group(text: &str, out: &mut Vec<Sat>) -> usize {
+fn parse_tle_group(text: &str, out: &mut Vec<Sat>) -> Result<usize, String> {
     let lines: Vec<String> = text
         .replace('\r', "")
         .lines()
@@ -154,40 +185,46 @@ fn parse_tle_group(text: &str, out: &mut Vec<Sat>) -> usize {
         if lines[i].starts_with("1 ") && lines[i + 1].starts_with("2 ") {
             let l1 = &lines[i];
             let l2 = &lines[i + 1];
-            if l1.len() >= 63 && l2.len() >= 63 {
-                let satnum = l1[2..7].trim().to_string();
-                let inc_deg = col_f64(l2, 8, 16);
-                let ecc_digits = l2[26..33].trim();
-                let ecc = format!("0.{ecc_digits}").parse::<f64>().unwrap_or(0.0);
-                let n_rev_day = col_f64(l2, 52, 63);
-                if n_rev_day > 0.0 && inc_deg >= 0.0 {
-                    let n_rad_s = n_rev_day * 2.0 * PI / 86400.0;
-                    let a = (MU / (n_rad_s * n_rad_s)).powf(1.0 / 3.0);
-                    let alt_km = a - 6378.137;
-                    let vel = state_velocity(
-                        a,
-                        ecc,
-                        inc_deg,
-                        col_f64(l2, 17, 25),
-                        col_f64(l2, 34, 42),
-                        col_f64(l2, 43, 51),
-                    );
-                    if vel.iter().all(|x| x.is_finite()) && alt_km.is_finite() {
-                        out.push(Sat {
-                            satnum,
-                            alt_km,
-                            vel_km_s: vel,
-                        });
-                        added += 1;
-                    }
+            if l1.len() < 63 || l2.len() < 63 {
+                return Err("TLE short line in catalog".into());
+            }
+            let satnum = l1[2..7].trim().to_string();
+            let inc_deg = col_f64(l2, 8, 16, "inclination")?;
+            let ecc_digits = l2[26..33].trim();
+            if ecc_digits.len() != 7 || !ecc_digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("TLE malformed eccentricity field '{ecc_digits}'"));
+            }
+            let ecc = format!("0.{ecc_digits}")
+                .parse::<f64>()
+                .map_err(|_| format!("TLE malformed eccentricity field '{ecc_digits}'"))?;
+            if !ecc.is_finite() {
+                return Err(format!("TLE non-finite eccentricity field '{ecc_digits}'"));
+            }
+            let n_rev_day = col_f64(l2, 52, 63, "mean motion")?;
+            let raan = col_f64(l2, 17, 25, "raan")?;
+            let argp = col_f64(l2, 34, 42, "argument of perigee")?;
+            let mean_anom = col_f64(l2, 43, 51, "mean anomaly")?;
+            if n_rev_day > 0.0 && inc_deg >= 0.0 {
+                let n_rad_s = n_rev_day * 2.0 * PI / 86400.0;
+                let a = (MU / (n_rad_s * n_rad_s)).powf(1.0 / 3.0);
+                let alt_km = a - 6378.137;
+                let vel = state_velocity(a, ecc, inc_deg, raan, argp, mean_anom);
+                if !vel.iter().all(|x| x.is_finite()) || !alt_km.is_finite() {
+                    return Err(format!("TLE non-finite derived state for sat {satnum}"));
                 }
+                out.push(Sat {
+                    satnum,
+                    alt_km,
+                    vel_km_s: vel,
+                });
+                added += 1;
             }
             i += 2;
         } else {
             i += 1;
         }
     }
-    added
+    Ok(added)
 }
 
 fn load_catalog() -> Result<(Vec<Sat>, usize, usize), String> {
@@ -212,7 +249,7 @@ fn load_catalog() -> Result<(Vec<Sat>, usize, usize), String> {
     for path in &files {
         let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
         let mut tmp = Vec::new();
-        let n = parse_tle_group(&text, &mut tmp);
+        let n = parse_tle_group(&text, &mut tmp)?;
         raw += n;
         for s in tmp {
             seen.entry(s.satnum.clone()).or_insert(s);
@@ -480,7 +517,7 @@ fn power_vector(mat: &[Vec<f64>]) -> Result<Vec<f64>, String> {
 //     max_i (P_hi v_hi)_i/(v_hi)_i >= rho(P_hi).
 // Each ratio is evaluated with outward-rounded interval arithmetic, so the
 // reported bracket contains rho(A) for every matrix A in the interval family.
-fn perron_collatz_bounds(p: &[Vec<Iv>]) -> Result<(f64, f64), String> {
+fn endpoint_matrices(p: &[Vec<Iv>]) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>), String> {
     let n = p.len();
     for i in 0..n {
         for j in 0..n {
@@ -492,6 +529,141 @@ fn perron_collatz_bounds(p: &[Vec<Iv>]) -> Result<(f64, f64), String> {
     }
     let p_lo: Vec<Vec<f64>> = p.iter().map(|r| r.iter().map(|e| e.lo).collect()).collect();
     let p_hi: Vec<Vec<f64>> = p.iter().map(|r| r.iter().map(|e| e.hi).collect()).collect();
+    Ok((p_lo, p_hi))
+}
+
+// Convert a finite f64 to an exact dyadic value (f64 is a dyadic rational).
+fn f64_to_dyadic(x: f64) -> Result<Dyadic, String> {
+    if !x.is_finite() {
+        return Err(format!("non-finite f64 in exact dyadic conversion: {x}"));
+    }
+    if x == 0.0 {
+        return Ok(Dyadic::zero());
+    }
+    let bits = x.to_bits();
+    let neg = (bits >> 63) != 0;
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let frac = bits & ((1u64 << 52) - 1);
+    let (mant, exp) = if exp_bits == 0 {
+        (frac as i128, -1022 - 52)
+    } else {
+        (((1u64 << 52) | frac) as i128, exp_bits - 1023 - 52)
+    };
+    let signed = if neg { -mant } else { mant };
+    Ok(Dyadic::from_big(Big::from_i128(signed), exp))
+}
+
+// Largest f64 not above the exact dyadic value.
+fn dyadic_to_f64_down(x: &Dyadic) -> f64 {
+    let y = x.to_f64();
+    if !y.is_finite() {
+        return y;
+    }
+    let yd = f64_to_dyadic(y).unwrap();
+    if yd.cmp_val(x) == Ordering::Greater {
+        dn(y)
+    } else {
+        y
+    }
+}
+
+// Smallest f64 not below the exact dyadic value.
+fn dyadic_to_f64_up(x: &Dyadic) -> f64 {
+    let y = x.to_f64();
+    if !y.is_finite() {
+        return y;
+    }
+    let yd = f64_to_dyadic(y).unwrap();
+    if yd.cmp_val(x) == Ordering::Less {
+        up(y)
+    } else {
+        y
+    }
+}
+
+// Exact 120-bit dyadic cross-check of the Collatz-Wielandt ratios.
+//
+// The matrix endpoints and test-vector entries are exact f64 values, so they
+// convert to exact dyadics with no rounding.  Every product and row sum is
+// exact; only the final ratio is rounded outward to 120 significant bits.
+// This removes f64 rounding from the final spectral-radius certificate.
+fn exact_collatz_bounds(
+    p_lo: &[Vec<f64>],
+    p_hi: &[Vec<f64>],
+    v_lo: &[f64],
+    v_hi: &[f64],
+) -> Result<(Dyadic, Dyadic), String> {
+    let n = p_lo.len();
+    if n == 0 || p_hi.len() != n || v_lo.len() != n || v_hi.len() != n {
+        return Err("exact Collatz dimension mismatch".into());
+    }
+    // lower bound: min_i (P_lo v_lo)_i / v_lo_i, each ratio rounded down
+    let mut rho_lo: Option<Dyadic> = None;
+    for i in 0..n {
+        let mut row = Dyadic::zero();
+        for j in 0..n {
+            let a = f64_to_dyadic(p_lo[i][j])?;
+            let v = f64_to_dyadic(v_lo[j])?;
+            if a.is_neg() || v.is_neg() {
+                return Err(format!("negative exact Collatz lower entry ({i},{j})"));
+            }
+            row = row.add_exact(&a.mul_exact(&v));
+        }
+        let vi = f64_to_dyadic(v_lo[i])?;
+        if vi.is_zero() || vi.is_neg() {
+            return Err(format!("invalid exact lower test vector at {i}"));
+        }
+        let ratio = row.div_by(&vi, Round::Down);
+        rho_lo = Some(match rho_lo {
+            None => ratio,
+            Some(cur) => {
+                if ratio.cmp_val(&cur) == Ordering::Less {
+                    ratio
+                } else {
+                    cur
+                }
+            }
+        });
+    }
+    // upper bound: max_i (P_hi v_hi)_i / v_hi_i, each ratio rounded up
+    let mut rho_hi: Option<Dyadic> = None;
+    for i in 0..n {
+        let mut row = Dyadic::zero();
+        for j in 0..n {
+            let a = f64_to_dyadic(p_hi[i][j])?;
+            let v = f64_to_dyadic(v_hi[j])?;
+            if a.is_neg() || v.is_neg() {
+                return Err(format!("negative exact Collatz upper entry ({i},{j})"));
+            }
+            row = row.add_exact(&a.mul_exact(&v));
+        }
+        let vi = f64_to_dyadic(v_hi[i])?;
+        if vi.is_zero() || vi.is_neg() {
+            return Err(format!("invalid exact upper test vector at {i}"));
+        }
+        let ratio = row.div_by(&vi, Round::Up);
+        rho_hi = Some(match rho_hi {
+            None => ratio,
+            Some(cur) => {
+                if ratio.cmp_val(&cur) == Ordering::Greater {
+                    ratio
+                } else {
+                    cur
+                }
+            }
+        });
+    }
+    let lo = rho_lo.ok_or_else(|| "empty exact lower Collatz bound".to_string())?;
+    let hi = rho_hi.ok_or_else(|| "empty exact upper Collatz bound".to_string())?;
+    if lo.cmp_val(&hi) == Ordering::Greater {
+        return Err("exact Collatz bound inverted".into());
+    }
+    Ok((lo, hi))
+}
+
+fn perron_collatz_bounds(p: &[Vec<Iv>]) -> Result<(f64, f64), String> {
+    let n = p.len();
+    let (p_lo, p_hi) = endpoint_matrices(p)?;
     let v_lo = power_vector(&p_lo)?;
     let v_hi = power_vector(&p_hi)?;
 
@@ -528,7 +700,20 @@ fn perron_collatz_bounds(p: &[Vec<Iv>]) -> Result<(f64, f64), String> {
     if !rho_lo.is_finite() || !rho_hi.is_finite() || rho_lo > rho_hi {
         return Err(format!("invalid Collatz-Wielandt bracket [{rho_lo}, {rho_hi}]"));
     }
-    Ok((rho_lo, rho_hi))
+    // Independent exact-dyadic cross-check of the same certificate.  It must
+    // refine (or equal) the f64-rounded bracket; if it does not, fail closed.
+    let (exact_lo, exact_hi) = exact_collatz_bounds(&p_lo, &p_hi, &v_lo, &v_hi)?;
+    let ex_lo = dyadic_to_f64_down(&exact_lo);
+    let ex_hi = dyadic_to_f64_up(&exact_hi);
+    if !ex_lo.is_finite() || !ex_hi.is_finite() || ex_lo > ex_hi {
+        return Err("invalid exact-dyadic Collatz bracket".into());
+    }
+    if ex_lo < rho_lo || ex_hi > rho_hi {
+        return Err(format!(
+            "exact-dyadic Collatz bracket [{ex_lo:.15}, {ex_hi:.15}] is not inside f64 bracket [{rho_lo:.15}, {rho_hi:.15}]"
+        ));
+    }
+    Ok((ex_lo, ex_hi))
 }
 
 fn classify_rho(rho_lo: f64, rho_hi: f64) -> &'static str {
@@ -605,6 +790,157 @@ fn collapse_bracket(
     ))
 }
 
+// Fixed-matrix monotone power propagation.
+//
+// Every matrix A in the interval family satisfies P_lo <= A <= P_hi entrywise
+// with P_lo, P_hi nonnegative point matrices, and every initial population
+// vector satisfies n0_lo <= n0 <= n0_hi entrywise.  Monotonicity of
+// nonnegative matrix multiplication therefore gives, for every t >= 0,
+//     P_lo^t n0_lo <= A^t n0 <= P_hi^t n0_hi  (entrywise).
+// This is tighter than iterating the interval matrix, which lets the matrix
+// endpoints change independently at every step.  Each f64 product/sum is
+// rounded outward by one ulp, so both endpoint sequences enclose the exact
+// nonnegative products.
+fn collapse_bracket_fixed(
+    p_lo: &[Vec<f64>],
+    p_hi: &[Vec<f64>],
+    n0: &[Iv],
+    threshold: f64,
+) -> Result<(usize, usize), String> {
+    let n = p_lo.len();
+    if n == 0 || p_hi.len() != n || n0.len() != n {
+        return Err("collapse fixed-power dimension mismatch".into());
+    }
+    let mut lo: Vec<f64> = n0.iter().map(|x| x.lo).collect();
+    let mut hi: Vec<f64> = n0.iter().map(|x| x.hi).collect();
+    let mut below_year = 0usize;
+    for t in 1..=MAX_COLLAPSE_YEARS {
+        let mut next_lo = vec![0.0f64; n];
+        let mut next_hi = vec![0.0f64; n];
+        for i in 0..n {
+            let mut s_lo = 0.0f64;
+            let mut s_hi = 0.0f64;
+            for j in 0..n {
+                let al = p_lo[i][j];
+                let ah = p_hi[i][j];
+                if !al.is_finite() || !ah.is_finite() || al < 0.0 || ah < 0.0 || al > ah {
+                    return Err(format!("invalid nonnegative endpoint at ({i},{j})"));
+                }
+                // product of nonnegative f64 operands rounded outward by one ulp
+                let pl = p_lo[i][j] * lo[j];
+                let ph = p_hi[i][j] * hi[j];
+                if !pl.is_finite() || !ph.is_finite() {
+                    return Err("collapse power product overflow".into());
+                }
+                s_lo = dn(s_lo + dn(pl));
+                s_hi = up(s_hi + up(ph));
+            }
+            if !s_lo.is_finite() || !s_hi.is_finite() || s_lo < 0.0 || s_lo > s_hi {
+                return Err(format!("invalid collapse power row {i}"));
+            }
+            next_lo[i] = s_lo;
+            next_hi[i] = s_hi;
+        }
+        lo = next_lo;
+        hi = next_hi;
+        let mut total_lo = 0.0f64;
+        let mut total_hi = 0.0f64;
+        for i in 0..n {
+            total_lo = dn(total_lo + lo[i]);
+            total_hi = up(total_hi + hi[i]);
+        }
+        if total_hi < threshold {
+            below_year = t;
+        }
+        if total_lo > threshold {
+            if t < below_year {
+                return Err("non-monotone collapse bracket".into());
+            }
+            return Ok((below_year, t));
+        }
+    }
+    Err(format!(
+        "fixed-power collapse threshold not certified within {MAX_COLLAPSE_YEARS} years"
+    ))
+}
+
+fn count_tle_objects(path: &str) -> Result<usize, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+    Ok(text.lines().filter(|l| l.starts_with("1 ")).count())
+}
+
+fn load_breakup_evidence() -> Result<Vec<(&'static str, usize, &'static str)>, String> {
+    let files: [(&'static str, &'static str); 4] = [
+        ("fengyun_1c", "data/debris_catalog/tle_fengyun-1c-debris.txt"),
+        ("cosmos_2251", "data/debris_catalog/tle_cosmos-2251-debris.txt"),
+        ("iridium_33", "data/debris_catalog/tle_iridium-33-debris.txt"),
+        ("cosmos_1408", "data/catalog/celestrak_cosmos-1408-debris.tle"),
+    ];
+    let mut out = Vec::new();
+    for (name, path) in files {
+        out.push((name, count_tle_objects(path)?, path));
+    }
+    Ok(out)
+}
+
+// Certified population checkpoints [lo, hi] at selected years using fixed
+// endpoint matrix powers P_lo^t n0_lo and P_hi^t n0_hi.
+fn power_checkpoints(
+    p_lo: &[Vec<f64>],
+    p_hi: &[Vec<f64>],
+    n0: &[Iv],
+    years: &[usize],
+) -> Result<Vec<(usize, f64, f64)>, String> {
+    let n = p_lo.len();
+    let mut lo: Vec<f64> = n0.iter().map(|x| x.lo).collect();
+    let mut hi: Vec<f64> = n0.iter().map(|x| x.hi).collect();
+    let max_year = *years.iter().max().ok_or_else(|| "empty checkpoint list".to_string())?;
+    let mut out = Vec::new();
+    for t in 1..=max_year {
+        let mut next_lo = vec![0.0f64; n];
+        let mut next_hi = vec![0.0f64; n];
+        for i in 0..n {
+            let mut s_lo = 0.0f64;
+            let mut s_hi = 0.0f64;
+            for j in 0..n {
+                s_lo = dn(s_lo + dn(p_lo[i][j] * lo[j]));
+                s_hi = up(s_hi + up(p_hi[i][j] * hi[j]));
+            }
+            next_lo[i] = s_lo;
+            next_hi[i] = s_hi;
+        }
+        lo = next_lo;
+        hi = next_hi;
+        if years.contains(&t) {
+            let mut total_lo = 0.0f64;
+            let mut total_hi = 0.0f64;
+            for i in 0..n {
+                total_lo = dn(total_lo + lo[i]);
+                total_hi = up(total_hi + hi[i]);
+            }
+            if !total_lo.is_finite() || !total_hi.is_finite() || total_lo < 0.0 || total_lo > total_hi {
+                return Err(format!("invalid checkpoint population at year {t}"));
+            }
+            out.push((t, total_lo, total_hi));
+        }
+    }
+    Ok(out)
+}
+
+fn scenario_bracket(
+    prof: &[ProfilePoint],
+    sigma: Iv,
+    yield_iv: Iv,
+    n0: &[Iv],
+    threshold: f64,
+) -> Result<(f64, f64, usize, usize), String> {
+    let p = build_transport(prof, sigma, yield_iv)?;
+    let (rho_lo, rho_hi) = perron_collatz_bounds(&p)?;
+    let (p_lo, p_hi) = endpoint_matrices(&p)?;
+    let (cy_lo, cy_hi) = collapse_bracket_fixed(&p_lo, &p_hi, n0, threshold)?;
+    Ok((rho_lo, rho_hi, cy_lo, cy_hi))
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("kessler_equilibrium FAIL: {e}");
@@ -636,7 +972,50 @@ fn run() -> Result<(), String> {
     let tot0 = total_population(&n0)?;
     let nominal_total = tot0.mid();
     let threshold = 10.0 * nominal_total;
-    let (collapse_lo, collapse_hi) = collapse_bracket(&p_main, &n0, threshold)?;
+    let (interval_collapse_lo, interval_collapse_hi) = collapse_bracket(&p_main, &n0, threshold)?;
+    let (main_lo, main_hi) = endpoint_matrices(&p_main)?;
+    let (collapse_lo, collapse_hi) = collapse_bracket_fixed(&main_lo, &main_hi, &n0, threshold)?;
+    // The fixed-endpoint power bound must enclose the (weaker) interval-matrix
+    // iteration bracket: it can only tighten, never contradict.
+    if collapse_lo < interval_collapse_lo || collapse_hi > interval_collapse_hi {
+        return Err(format!(
+            "fixed-power collapse bracket [{collapse_lo}, {collapse_hi}] is wider than interval bracket [{interval_collapse_lo}, {interval_collapse_hi}]"
+        ));
+    }
+
+    // Multi-year certified population checkpoints under the full interval family.
+    let checkpoint_years = [1usize, 10, 50, 100, 200, 500, 1000, 2000];
+    let checkpoints = power_checkpoints(&main_lo, &main_hi, &n0, &checkpoint_years)?;
+
+    // Real breakup-event calibration evidence from the repository debris snapshots.
+    let breakup_evidence = load_breakup_evidence()?;
+    let max_tracked = breakup_evidence
+        .iter()
+        .map(|x| x.1)
+        .max()
+        .ok_or_else(|| "no breakup evidence".to_string())?;
+    if (max_tracked as f64) < YIELD_LO {
+        return Err(format!(
+            "observed breakup survivors {max_tracked} below declared yield lower bound {YIELD_LO}"
+        ));
+    }
+    let calibrated_yield = Iv::new(max_tracked as f64, YIELD_HI);
+    if max_tracked as f64 >= YIELD_HI {
+        return Err("observed breakup survivors do not tighten declared yield interval".into());
+    }
+    let (cal_rho_lo, cal_rho_hi, cal_cy_lo, cal_cy_hi) =
+        scenario_bracket(&prof, sigma, calibrated_yield, &n0, threshold)?;
+    if classify_rho(cal_rho_lo, cal_rho_hi) != "growth" {
+        return Err(format!(
+            "calibrated scenario not growth certified: [{cal_rho_lo:.12}, {cal_rho_hi:.12}]"
+        ));
+    }
+    if cal_rho_lo < rho_lo || cal_rho_hi > rho_hi {
+        return Err("calibrated scenario rho bracket not tighter than declared envelope".into());
+    }
+    if cal_cy_lo < collapse_lo || cal_cy_hi > collapse_hi {
+        return Err("calibrated scenario collapse bracket not tighter than declared envelope".into());
+    }
 
     // Sanity check: a non-fragmenting (decaying) scenario must be certified as
     // decay, so the classifier is not biased toward growth.
@@ -685,12 +1064,31 @@ fn run() -> Result<(), String> {
         println!("kessler_initial_population_hi {:.6}", tot0.hi);
         println!("kessler_collapse_threshold {:.6}", threshold);
         println!("kessler_collatz_positive_vector 1");
+        println!("kessler_exact_dyadic_backend 1");
+        println!("kessler_exact_collatz_crosscheck 1");
         println!("kessler_rho_lo {:.12}", rho_lo);
         println!("kessler_rho_hi {:.12}", rho_hi);
         println!("kessler_growth_certified {}", if growth { 1 } else { 0 });
         println!("kessler_decay_certified {}", if decay { 1 } else { 0 });
         println!("kessler_collapse_year_lo {collapse_lo}");
         println!("kessler_collapse_year_hi {collapse_hi}");
+        println!("kessler_collapse_power_method fixed_endpoint_monotone_powers");
+        println!("kessler_collapse_interval_iteration_lo {interval_collapse_lo}");
+        println!("kessler_collapse_interval_iteration_hi {interval_collapse_hi}");
+        println!("kessler_collapse_bracket_tightened_or_equal 1");
+        for (name, count, path) in &breakup_evidence {
+            println!("kessler_breakup_evidence {name} {count} {path}");
+        }
+        println!("kessler_observed_max_tracked_fragments {max_tracked}");
+        println!("kessler_calibrated_yield_interval {} {:.0}", max_tracked, YIELD_HI);
+        println!("kessler_calibrated_scenario_scope observed_surviving_tracked_fragments_lower_bound");
+        println!("kessler_calibrated_rho_lo {cal_rho_lo:.12}");
+        println!("kessler_calibrated_rho_hi {cal_rho_hi:.12}");
+        println!("kessler_calibrated_collapse_year_lo {cal_cy_lo}");
+        println!("kessler_calibrated_collapse_year_hi {cal_cy_hi}");
+        for (year, lo, hi) in &checkpoints {
+            println!("kessler_population_year {year} {lo:.6} {hi:.6}");
+        }
         println!(
             "kessler_decay_scenario_rho_lo {:.12}",
             d_lo

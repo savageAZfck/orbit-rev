@@ -10,6 +10,7 @@ done
 hlog="$ART/logs/op_hifi.log"
 assert_line "$hlog" "hifi_model egm96_36x36_drag_srp_sun_moon_rk4"
 assert_line "$hlog" "hifi_gravity_degree_order 36"
+assert_line "$hlog" "hifi_frame_model eme2000_to_itrf_iau1976_precession_iau1980_nutation_gast"
 assert_line "$hlog" "hifi_drag_model nrlmsise00_pure_rust_co_rotating"
 assert_line "$hlog" "hifi_atmosphere_check msis_density_400km_kg_m3 2.595232e-12"
 assert_line "$hlog" "orekit_reference ESA_Orekit_12.1.2_Hipparchus_3.1_EME2000_DE440"

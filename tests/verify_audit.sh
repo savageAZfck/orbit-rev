@@ -88,5 +88,52 @@ check_tool malicious_screen \
 check_tool catalog_shards \
   "byzantine_catalog_result ok"
 
-echo "PASS verify_audit: manifest, 6 structural netlists, Landauer certs, Verilog-vs-expected simulation and 7 bundled proof tools all verified offline"
+if [ -s "$A/tools/certified_pc_screen.rs" ]; then
+  check_tool certified_pc_screen \
+    "pc_screen_invalid_cov_rejected 1" \
+    "pc_screen_negative_hbr_rejected 1" \
+    "pc_screen_bad_sigma_rejected 1" \
+    "pc_screen_nan_distance_rejected 1" \
+    "pc_screen_zero_hbr_rejected 1" \
+    "pc_screen_result ok"
+fi
+
+# Offline check of the three-operator blind screening kernel receipts.
+# These receipts are produced by `make prove_malicious_screen` (coyote-apple
+# check/revcheck/run plus enc_rev) and bundled here; this check verifies them
+# without needing coyote-apple or the ANE.
+mp_run="$A/logs/multiparty_run.log"
+mp_rev="$A/logs/multiparty_revcheck.log"
+mp_enc="$A/logs/multiparty_enc_rev.log"
+mp_chk="$A/logs/multiparty_check.log"
+for f in "$mp_run" "$mp_rev" "$mp_enc" "$mp_chk"; do
+  [ -s "$f" ] || fail "missing bundled multiparty log $f"
+done
+grep -Fq '@enc rev multiparty_screen' "$A/src/multiparty_screen.cy" || fail "bundled multiparty_screen.cy missing enc_rev annotation"
+for line in \
+  "multiparty_operators 3" \
+  "multiparty_operator_labels 60,14,27" \
+  "multiparty_miss_x 6" \
+  "multiparty_miss_y 5" \
+  "multiparty_miss2 61" \
+  "multiparty_threshold2 64" \
+  "multiparty_screened 1" \
+  "multiparty_encrypted_fields 13" \
+  "multiparty_rewind_max_delta 0" \
+  "multiparty_recovered 1" \
+  "result ok"; do
+  grep -Fxq "$line" "$mp_run" || fail "multiparty_run.log missing '$line'"
+done
+[ "$(awk '/^multiparty_encrypted_fields /{print $2}' "$mp_run")" = "13" ] || fail "multiparty encrypted fields != 13"
+grep -Fq "checked" "$mp_chk" || fail "multiparty_check.log missing checked receipt"
+grep -Fxq "✓ pass — inv∘f = id on every rev pair" "$mp_rev" || fail "multiparty revcheck did not pass"
+grep -Fq "max|Δ| 0.000000" "$mp_rev" || fail "multiparty revcheck max delta != 0"
+grep -Fq "✓ multiparty_screen" "$mp_enc" || fail "enc_rev did not certify multiparty_screen"
+grep -Fq "faithful=true inverse_labels=true" "$mp_enc" || fail "enc_rev not faithful/inverse_labels"
+grep -Eq 'wrong-key probes=[0-9]+ collisions=0' "$mp_enc" || fail "enc_rev missing zero wrong-key collision line"
+if grep -Eq 'wrong-key probes=[0-9]+ collisions=[1-9]' "$mp_enc"; then fail "enc_rev wrong-key label collision detected"; fi
+grep -Fq "✓ pass — encrypted forward and backward evaluation hold" "$mp_enc" || fail "enc_rev forward/backward pass line missing"
+echo "PASS multiparty_screen offline: 13 encrypted fields, labels 60/14/27, miss^2=61<=64, enc_rev faithful=true inverse_labels=true wrong-key collisions=0, revcheck and rewind max|delta|=0"
+
+echo "PASS verify_audit: manifest, 6 structural netlists, Landauer certs, Verilog-vs-expected simulation and bundled proof tools all verified offline"
 echo "== verify_audit PASS =="

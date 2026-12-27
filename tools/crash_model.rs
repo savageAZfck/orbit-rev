@@ -62,11 +62,21 @@ struct Shell {
     flux_per_m2_year: f64,
 }
 
-fn col_f64(line: &str, a: usize, b: usize) -> f64 {
-    line[a..b].trim().parse::<f64>().unwrap_or(0.0)
+fn col_f64(line: &str, a: usize, b: usize, field: &str) -> Result<f64, String> {
+    let s = line
+        .get(a..b)
+        .ok_or_else(|| format!("TLE short line for {field}"))?
+        .trim();
+    let v = s
+        .parse::<f64>()
+        .map_err(|_| format!("TLE malformed {field} field '{s}'"))?;
+    if !v.is_finite() {
+        return Err(format!("TLE non-finite {field} field '{s}'"));
+    }
+    Ok(v)
 }
 
-fn parse_tle_group(text: &str, group: &str, out: &mut Vec<Sat>) -> usize {
+fn parse_tle_group(text: &str, group: &str, out: &mut Vec<Sat>) -> Result<usize, String> {
     let lines: Vec<String> = text
         .replace('\r', "")
         .lines()
@@ -78,47 +88,55 @@ fn parse_tle_group(text: &str, group: &str, out: &mut Vec<Sat>) -> usize {
         if lines[i].starts_with("1 ") && lines[i + 1].starts_with("2 ") {
             let l1 = &lines[i];
             let l2 = &lines[i + 1];
+            if l1.len() < 63 || l2.len() < 63 {
+                return Err(format!("TLE short line in group '{group}'"));
+            }
             let name = if i > 0 && !lines[i - 1].starts_with("1 ") && !lines[i - 1].starts_with("2 ") {
                 lines[i - 1].trim().to_string()
             } else {
                 l1[2..7].trim().to_string()
             };
-            if l1.len() >= 63 && l2.len() >= 63 {
-                let satnum = l1[2..7].trim().to_string();
-                let inc_deg = col_f64(l2, 8, 16);
-                let ecc_digits = l2[26..33].trim();
-                let ecc = format!("0.{}", ecc_digits).parse::<f64>().unwrap_or(0.0);
-                let n_rev_day = col_f64(l2, 52, 63);
-                if n_rev_day > 0.0 && inc_deg >= 0.0 {
-                    let n_rad_s = n_rev_day * 2.0 * std::f64::consts::PI / 86400.0;
-                    let a = (MU / (n_rad_s * n_rad_s)).powf(1.0 / 3.0);
-                    let alt_km = a - RE;
-                    let v = state_velocity(
-                        a,
-                        ecc,
-                        inc_deg,
-                        col_f64(l2, 17, 25),
-                        col_f64(l2, 34, 42),
-                        col_f64(l2, 43, 51),
-                    );
-                    out.push(Sat {
-                        satnum,
-                        name,
-                        group: group.to_string(),
-                        inc_deg,
-                        ecc,
-                        alt_km,
-                        vel_km_s: v,
-                    });
-                    added += 1;
+            let satnum = l1[2..7].trim().to_string();
+            let inc_deg = col_f64(l2, 8, 16, "inclination")?;
+            let ecc_digits = l2[26..33].trim();
+            if ecc_digits.len() != 7 || !ecc_digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("TLE malformed eccentricity field '{ecc_digits}'"));
+            }
+            let ecc = format!("0.{}", ecc_digits)
+                .parse::<f64>()
+                .map_err(|_| format!("TLE malformed eccentricity field '{ecc_digits}'"))?;
+            if !ecc.is_finite() {
+                return Err(format!("TLE non-finite eccentricity field '{ecc_digits}'"));
+            }
+            let n_rev_day = col_f64(l2, 52, 63, "mean motion")?;
+            let raan = col_f64(l2, 17, 25, "raan")?;
+            let argp = col_f64(l2, 34, 42, "argument of perigee")?;
+            let mean_anom = col_f64(l2, 43, 51, "mean anomaly")?;
+            if n_rev_day > 0.0 && inc_deg >= 0.0 {
+                let n_rad_s = n_rev_day * 2.0 * std::f64::consts::PI / 86400.0;
+                let a = (MU / (n_rad_s * n_rad_s)).powf(1.0 / 3.0);
+                let alt_km = a - RE;
+                let v = state_velocity(a, ecc, inc_deg, raan, argp, mean_anom);
+                if !alt_km.is_finite() || !v.iter().all(|x| x.is_finite()) {
+                    return Err(format!("TLE non-finite derived state for sat {satnum}"));
                 }
+                out.push(Sat {
+                    satnum,
+                    name,
+                    group: group.to_string(),
+                    inc_deg,
+                    ecc,
+                    alt_km,
+                    vel_km_s: v,
+                });
+                added += 1;
             }
             i += 2;
         } else {
             i += 1;
         }
     }
-    added
+    Ok(added)
 }
 
 /// ECI velocity (km/s) at epoch from classical elements.
@@ -185,21 +203,38 @@ fn shell_volume_km3(h_lo: f64, h_hi: f64) -> f64 {
 }
 
 /// Read MASTER-8 density digitization (altitude_km,density_per_km3), skipping
-/// comment lines starting with '#'.
+/// comment lines starting with '#'.  Every data row must be exactly two
+/// finite numeric columns with positive density; malformed rows fail closed.
 fn load_master8(path: &Path) -> Result<Vec<(f64, f64)>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut rows = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
+    for (ln, raw) in text.lines().enumerate() {
+        let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with("altitude") {
             continue;
         }
-        let mut it = line.split(',');
-        let a = it.next().and_then(|s| s.trim().parse::<f64>().ok());
-        let d = it.next().and_then(|s| s.trim().parse::<f64>().ok());
-        if let (Some(a), Some(d)) = (a, d) {
-            rows.push((a, d));
+        let cols: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+        if cols.len() != 2 {
+            return Err(format!(
+                "{}:{}: expected 2 columns, got {}",
+                path.display(),
+                ln + 1,
+                cols.len()
+            ));
         }
+        let a = cols[0]
+            .parse::<f64>()
+            .map_err(|_| format!("{}:{}: malformed altitude '{}'", path.display(), ln + 1, cols[0]))?;
+        let d = cols[1]
+            .parse::<f64>()
+            .map_err(|_| format!("{}:{}: malformed density '{}'", path.display(), ln + 1, cols[1]))?;
+        if !a.is_finite() || !d.is_finite() {
+            return Err(format!("{}:{}: non-finite MASTER-8 value", path.display(), ln + 1));
+        }
+        if d <= 0.0 || a < 0.0 {
+            return Err(format!("{}:{}: non-positive MASTER-8 value", path.display(), ln + 1));
+        }
+        rows.push((a, d));
     }
     if rows.is_empty() {
         return Err(format!("no rows in {}", path.display()));
@@ -229,7 +264,7 @@ fn interp_master(rows: &[(f64, f64)], alt: f64) -> f64 {
     rows[rows.len() - 1].1
 }
 
-fn load_catalog() -> (Vec<Sat>, Vec<(String, usize, usize)>, usize) {
+fn load_catalog() -> Result<(Vec<Sat>, Vec<(String, usize, usize)>, usize), String> {
     let mut files: Vec<(String, &str)> = Vec::new();
     for dir in ["data/catalog", "data/debris_catalog"] {
         if let Ok(rd) = fs::read_dir(dir) {
@@ -260,25 +295,24 @@ fn load_catalog() -> (Vec<Sat>, Vec<(String, usize, usize)>, usize) {
             .trim_start_matches("celestrak_")
             .trim_start_matches("tle_")
             .to_string();
-        if let Ok(text) = fs::read_to_string(path) {
-            let mut tmp = Vec::new();
-            let n = parse_tle_group(&text, &group, &mut tmp);
-            if n == 0 {
-                continue;
-            }
-            raw_total += n;
-            let mut unique_new = 0usize;
-            for s in tmp {
-                let key = s.satnum.clone();
-                if !seen.contains_key(&key) {
-                    unique_new += 1;
-                    seen.insert(key, s);
-                }
-            }
-            groups.push((path.clone(), n, unique_new));
+        let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+        let mut tmp = Vec::new();
+        let n = parse_tle_group(&text, &group, &mut tmp)?;
+        if n == 0 {
+            continue;
         }
+        raw_total += n;
+        let mut unique_new = 0usize;
+        for s in tmp {
+            let key = s.satnum.clone();
+            if !seen.contains_key(&key) {
+                unique_new += 1;
+                seen.insert(key, s);
+            }
+        }
+        groups.push((path.clone(), n, unique_new));
     }
-    (seen.into_values().collect(), groups, raw_total)
+    Ok((seen.into_values().collect(), groups, raw_total))
 }
 
 fn build_shells(sats: &[Sat], master: &[(f64, f64)]) -> Vec<Shell> {
@@ -343,13 +377,22 @@ fn self_test() -> i32 {
     let l2 = "2 25544  51.6400 208.9163 0006317  69.9862  25.2906 15.59520000123456";
     let txt = format!("ISS (ZARYA)\n{}\n{}\n", l1, l2);
     let mut sats = Vec::new();
-    let n = parse_tle_group(&txt, "test", &mut sats);
-    if n == 1 && sats[0].alt_km > 380.0 && sats[0].alt_km < 430.0 && sats[0].vel_km_s[0].is_finite() {
-        println!("crash_model_self_test ok");
-        0
-    } else {
-        eprintln!("crash_model_self_test failed: n={n}");
-        1
+    match parse_tle_group(&txt, "test", &mut sats) {
+        Ok(1) if sats[0].alt_km > 380.0
+            && sats[0].alt_km < 430.0
+            && sats[0].vel_km_s[0].is_finite() =>
+        {
+            println!("crash_model_self_test ok");
+            0
+        }
+        Ok(n) => {
+            eprintln!("crash_model_self_test failed: n={n}");
+            1
+        }
+        Err(e) => {
+            eprintln!("crash_model_self_test failed: {e}");
+            1
+        }
     }
 }
 
@@ -367,7 +410,13 @@ fn main() {
         }
     };
 
-    let (sats, groups, raw_total) = load_catalog();
+    let (sats, groups, raw_total) = match load_catalog() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("failed to load TLE catalog: {e}");
+            std::process::exit(1);
+        }
+    };
     if sats.is_empty() {
         eprintln!("no TLEs parsed from data/catalog or data/debris_catalog");
         std::process::exit(1);

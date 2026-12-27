@@ -3,7 +3,7 @@
 //
 // Force model: Cowell numerical propagation in ECI/J2000 (km, s):
 //   - full EGM96 spherical harmonic gravity to degree/order 36 (data/egm/egm96_36x36.txt)
-//     with ECI/ECEF rotation via GMST for tesseral terms
+//     with EME2000<->ITRF rotation via IAU-1976 precession, IAU-1980 nutation and GAST for tesseral terms
 //   - NRLMSISE-00 space-weather-driven density with co-rotating atmosphere drag
 //     (vendored pure-Rust translation under data/sw/nrlmsise_satkit.rs), with
 //     optional simple exponential mode for independent Orekit cross-checks
@@ -137,33 +137,122 @@ fn rot_z_inv(v: [f64; 3], th: f64) -> [f64; 3] {
     [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]]
 }
 
-// Approximate ITRF -> J2000: GMST rotation followed by inverse IAU-1976
-// precession (zeta, z, theta). Nutation is ignored; this is used only for the
-// public CARA CDM cross-check where the miss/velocity are published in ITRF
-// and the covariance is published in J2000.
-fn itrf_to_j2000(v: [f64; 3], jd: f64) -> [f64; 3] {
-    let t = (jd - 2451545.0) / 36525.0;
-    let zeta = ((2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) / 3600.0).to_radians();
-    let z = ((2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) / 3600.0).to_radians();
-    let theta = ((2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) / 3600.0).to_radians();
-    let u = rot_z_inv(v, gmst_rad(jd));
-    let u = rot_z_inv(u, zeta);
-    let (s, c) = theta.sin_cos();
-    let u = [c * u[0] + s * u[2], u[1], -s * u[0] + c * u[2]];
-    rot_z_inv(u, -z)
+// ------------------------------------------------------------------ frame
+// Earth orientation model: IAU-1976 precession, four-term IAU-1980 nutation,
+// and GAST (GMST + equation of the equinoxes).  Matches the EME2000 / IERS
+// 2010 style rotation used by the Orekit cross-check more closely than GMST
+// alone.  No polar motion or UT1-UTC table is applied (documented limit).
+type Mat3 = [[f64; 3]; 3];
+
+fn rot_z_mat(a: f64) -> Mat3 {
+    let (s, c) = a.sin_cos();
+    [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
 }
 
-// Inverse of itrf_to_j2000: J2000 -> ITRF with GMST and IAU-1976 precession.
-fn j2000_to_itrf(v: [f64; 3], jd: f64) -> [f64; 3] {
+fn rot_y_mat(a: f64) -> Mat3 {
+    let (s, c) = a.sin_cos();
+    [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]]
+}
+
+fn rot_x_mat(a: f64) -> Mat3 {
+    let (s, c) = a.sin_cos();
+    [[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]]
+}
+
+fn mat_mul(a: Mat3, b: Mat3) -> Mat3 {
+    let mut o = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            for k in 0..3 {
+                o[i][j] += a[i][k] * b[k][j];
+            }
+        }
+    }
+    o
+}
+
+fn mat_transpose(a: Mat3) -> Mat3 {
+    let mut o = [[0.0f64; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[i][j] = a[j][i];
+        }
+    }
+    o
+}
+
+fn mat_vec(a: Mat3, v: [f64; 3]) -> [f64; 3] {
+    [
+        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
+        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
+    ]
+}
+
+fn precession_matrix(jd: f64) -> Mat3 {
     let t = (jd - 2451545.0) / 36525.0;
     let zeta = ((2306.2181 * t + 0.30188 * t * t + 0.017998 * t * t * t) / 3600.0).to_radians();
     let z = ((2306.2181 * t + 1.09468 * t * t + 0.018203 * t * t * t) / 3600.0).to_radians();
     let theta = ((2004.3109 * t - 0.42665 * t * t - 0.041833 * t * t * t) / 3600.0).to_radians();
-    let u = rot_z(v, z);
-    let (s, c) = theta.sin_cos();
-    let u = [c * u[0] - s * u[2], u[1], s * u[0] + c * u[2]];
-    let u = rot_z(u, zeta);
-    rot_z(u, gmst_rad(jd))
+    // J2000 -> mean-of-date, IAU 1976 (Lieske): R3(-z) R2(theta) R3(-zeta).
+    mat_mul(mat_mul(rot_z_mat(-z), rot_y_mat(theta)), rot_z_mat(-zeta))
+}
+
+fn nutation_terms(jd: f64) -> (f64, f64, f64) {
+    // (delta_psi, delta_epsilon, mean_obliquity) in radians.
+    let t = (jd - 2451545.0) / 36525.0;
+    let omega = (125.04452 - 1934.136261 * t + 0.0020708 * t * t + t * t * t / 450000.0).to_radians();
+    let l_sun = (280.4665 + 36000.7698 * t).to_radians();
+    let l_moon = (218.3165 + 481267.8813 * t).to_radians();
+    let dpsi_arcsec = -17.20 * omega.sin()
+        - 1.32 * (2.0 * l_sun).sin()
+        - 0.23 * (2.0 * l_moon).sin()
+        + 0.21 * (2.0 * omega).sin();
+    let deps_arcsec = 9.20 * omega.cos()
+        + 0.57 * (2.0 * l_sun).cos()
+        + 0.10 * (2.0 * l_moon).cos()
+        - 0.09 * (2.0 * omega).cos();
+    let eps0_arcsec = 84381.448 - 46.8150 * t - 0.00059 * t * t + 0.001813 * t * t * t;
+    (
+        (dpsi_arcsec / 3600.0).to_radians(),
+        (deps_arcsec / 3600.0).to_radians(),
+        (eps0_arcsec / 3600.0).to_radians(),
+    )
+}
+
+fn nutation_matrix(jd: f64) -> Mat3 {
+    let (dpsi, deps, eps0) = nutation_terms(jd);
+    // Mean-of-date -> true-of-date: R1(-(eps0+deps)) R3(-dpsi) R1(eps0).
+    mat_mul(
+        mat_mul(rot_x_mat(-(eps0 + deps)), rot_z_mat(-dpsi)),
+        rot_x_mat(eps0),
+    )
+}
+
+fn gast_rad(jd: f64) -> f64 {
+    let (dpsi, _, eps0) = nutation_terms(jd);
+    gmst_rad(jd) + dpsi * eps0.cos()
+}
+
+fn ecef_to_eci_matrix(jd: f64) -> Mat3 {
+    // ECEF -> J2000 = (R3(GAST) N P)^T = P^T N^T R3(-GAST).
+    let p = precession_matrix(jd);
+    let n = nutation_matrix(jd);
+    mat_transpose(mat_mul(mat_mul(rot_z_mat(gast_rad(jd)), n), p))
+}
+
+fn eci_to_ecef_matrix(jd: f64) -> Mat3 {
+    let p = precession_matrix(jd);
+    let n = nutation_matrix(jd);
+    mat_mul(mat_mul(rot_z_mat(gast_rad(jd)), n), p)
+}
+
+fn itrf_to_j2000(v: [f64; 3], jd: f64) -> [f64; 3] {
+    mat_vec(ecef_to_eci_matrix(jd), v)
+}
+
+fn j2000_to_itrf(v: [f64; 3], jd: f64) -> [f64; 3] {
+    mat_vec(eci_to_ecef_matrix(jd), v)
 }
 
 // Fully normalized associated Legendre functions Pbar_nm(sin phi), no
@@ -252,7 +341,10 @@ fn sun_position_eci(jd: f64) -> [f64; 3] {
     let obliq = (23.439 - 0.00000036 * d).to_radians();
     let r_au = 1.00014 - 0.01671 * g.cos() - 0.00014 * (2.0 * g).cos();
     let r = r_au * AU_KM;
-    [r * l.cos(), r * l.sin() * obliq.cos(), r * l.sin() * obliq.sin()]
+    // Meeus low-precision longitude is referred to the mean equinox of date;
+    // rotate the date-frame vector back to EME2000/J2000.
+    let v_date = [r * l.cos(), r * l.sin() * obliq.cos(), r * l.sin() * obliq.sin()];
+    mat_vec(mat_transpose(precession_matrix(jd)), v_date)
 }
 
 fn moon_position_eci(jd: f64) -> [f64; 3] {
@@ -294,7 +386,10 @@ fn moon_position_eci(jd: f64) -> [f64; 3] {
     let y_ecl = dist * lat.cos() * lon.sin();
     let z_ecl = dist * lat.sin();
     let obliq = 23.4393f64.to_radians();
-    [x_ecl, y_ecl * obliq.cos() - z_ecl * obliq.sin(), y_ecl * obliq.sin() + z_ecl * obliq.cos()]
+    let v_date = [x_ecl, y_ecl * obliq.cos() - z_ecl * obliq.sin(), y_ecl * obliq.sin() + z_ecl * obliq.cos()];
+    // Meeus lunar series is referred to the mean equinox of date;
+    // rotate the date-frame vector back to EME2000/J2000.
+    mat_vec(mat_transpose(precession_matrix(jd)), v_date)
 }
 
 fn third_body_accel(r: [f64; 3], body: [f64; 3], mu: f64) -> [f64; 3] {
@@ -368,16 +463,16 @@ fn jd_to_doy_sec(jd: f64) -> (i32, f64) {
 }
 
 fn msis_density_eci(r: [f64; 3], jd: f64, cfg: &ForceConfig) -> f64 {
-    let th = gmst_rad(jd);
     let rmag = norm3(r);
     // Spherical Earth geometry and local solar time from the Sun vector, matching
-    // the Orekit NRLMSISE00 validation case exactly.
-    let lat = (r[2] / rmag).asin().to_degrees();
-    let lon = r[1].atan2(r[0]).to_degrees();
+    // the Orekit NRLMSISE00 validation case.  Both vectors use the full
+    // EME2000 -> ECEF frame rotation so local time is consistent with drag.
+    let rec = j2000_to_itrf(r, jd);
+    let lat = (rec[2] / rmag).asin().to_degrees();
+    let lon = rec[1].atan2(rec[0]).to_degrees();
     let alt = rmag - RE_WGS84;
-    let rec = rot_z(r, th);
     let rs = sun_position_eci(jd);
-    let re_sun = rot_z(rs, th);
+    let re_sun = j2000_to_itrf(rs, jd);
     let lst = 12.0 / PI * (PI + (re_sun[0] * rec[1] - re_sun[1] * rec[0])
         .atan2(re_sun[0] * rec[0] + re_sun[1] * rec[1]));
     let (doy, sec) = jd_to_doy_sec(jd);
@@ -414,11 +509,10 @@ fn atmosphere_density(alt_km: f64) -> f64 {
 fn accel(r: [f64; 3], v: [f64; 3], jd: f64, egm: &Egm, cfg: &ForceConfig) -> [f64; 3] {
     let mut a = [0.0f64; 3];
     let rmag = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
-    let th = gmst_rad(jd);
     if cfg.egm {
-        let re = rot_z(r, th); // ECI -> ECEF
+        let re = j2000_to_itrf(r, jd); // EME2000 -> ECEF
         let ae = egm_accel_ecef(egm, re, cfg.only_j2);
-        let ai = rot_z_inv(ae, th);
+        let ai = itrf_to_j2000(ae, jd);
         a[0] += ai[0];
         a[1] += ai[1];
         a[2] += ai[2];
@@ -438,12 +532,12 @@ fn accel(r: [f64; 3], v: [f64; 3], jd: f64, egm: &Egm, cfg: &ForceConfig) -> [f6
         }
     }
     if cfg.drag {
-        // Relative velocity to co-rotating atmosphere in ECI (km/s).
-        let vr = [
-            v[0] + OMEGA_EARTH * r[1],
-            v[1] - OMEGA_EARTH * r[0],
-            v[2],
-        ];
+        // Relative velocity to co-rotating atmosphere in EME2000 (km/s).
+        // Earth's spin axis is the ECEF z-axis expressed in EME2000.
+        let zaxis = itrf_to_j2000([0.0, 0.0, 1.0], jd);
+        let omega_vec = [OMEGA_EARTH * zaxis[0], OMEGA_EARTH * zaxis[1], OMEGA_EARTH * zaxis[2]];
+        let v_atm = cross(omega_vec, r);
+        let vr = [v[0] - v_atm[0], v[1] - v_atm[1], v[2] - v_atm[2]];
         let vmag = (vr[0] * vr[0] + vr[1] * vr[1] + vr[2] * vr[2]).sqrt();
         // a = -0.5 * rho * CdA/m * |v| v ; convert m/s^2 -> km/s^2 (x1000 factor from v_km*1000 squared / 1000)
         let rho = if cfg.atm_mode == 1 {
@@ -523,8 +617,7 @@ fn propagation_energy(y: [f64; 6], jd: f64, egm: &Egm, cfg: &ForceConfig) -> f64
     let rmag = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
     let ke = 0.5 * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     let pe = if cfg.egm {
-        let th = gmst_rad(jd);
-        let re = rot_z(r, th);
+        let re = j2000_to_itrf(r, jd);
         egm_potential_ecef(egm, re, cfg.only_j2)
     } else {
         GM_EARTH / rmag
@@ -1063,6 +1156,7 @@ fn main() {
     println!("hifi_gravity_degree_order {}", MAX_DEG);
     println!("hifi_integrator rk4_fixed_step_dt_s 20");
     println!("hifi_gravity_reference egm96_normalized_data_egm_egm96_36x36_txt");
+    println!("hifi_frame_model eme2000_to_itrf_iau1976_precession_iau1980_nutation_gast");
     if cfg.atm_mode == 1 {
         println!("hifi_drag_model simple_exponential_rho0_1e-12_h50_co_rotating");
     } else {

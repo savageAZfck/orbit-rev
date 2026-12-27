@@ -23,25 +23,43 @@
 //
 // Build: rustc -O --edition 2021 tools/certified_od.rs -o build/certified_od
 
+mod exact_dyadic;
 mod interval;
+use exact_dyadic::{Big, Dyadic, Round};
 use interval::Iv;
 use std::env;
 use std::fs;
 
 const MU: f64 = 398600.4418; // km^3 / s^2
 const DT_S: f64 = 5.0;
+// Higher-fidelity reference: ESA Orekit 12.1.2 (EME2000, EGM96 36x36, Sun/Moon,
+// SRP), ISS (ZARYA) state at the 6 h reference point stored in
+// data/orekit/orekit_ref.json.  The certified radar pass starts 1,900 s later
+// (an above-mask Haystack Observatory pass), 23,500 s after the TLE epoch.
+const REF_STATE_HOURS_S: f64 = 21600.0;
 const EPOCH_BASE_S: f64 = 11820.0;
-const EPOCHS: [f64; 8] = [0.0, 30.0, 60.0, 90.0, 120.0, 180.0, 240.0, 270.0];
+const PASS_START_FROM_REF_S: f64 = EPOCH_BASE_S - REF_STATE_HOURS_S; // negative: backward from the 6 h Orekit reference state
+const EPOCHS: [f64; 8] = [0.0, 15.0, 30.0, 45.0, 90.0, 120.0, 180.0, 240.0];
 // Bit 0 = Eglin AN/FPS-85, bit 1 = Haystack Observatory, bit 2 = NASA Wallops.
+// In this high-fidelity ISS pass only Haystack is above the 10 deg mask.
 const EPOCH_MASK: [u8; 8] = [7, 7, 7, 7, 6, 6, 6, 6];
 // Initial certified-box radii in state order (x, y, z km; vx, vy, vz km/s).
 // They enclose the sigma-box Krawczyk centre residual and leave contraction < 1.
-const BOX_RADII: [f64; NSTATE] = [0.30, 0.85, 1.30, 0.0014, 0.0049, 0.0078];
+const BOX_RADII: [f64; NSTATE] = [1.1, 2.2, 2.6, 0.0065, 0.014, 0.025];
 const NSTATIONS: usize = 3;
 const NSTATE: usize = 6;
 const OBS_PER_TRACK: usize = 4;
 const N_TRACKS: usize = 20;
 const NOBS: usize = N_TRACKS * OBS_PER_TRACK;
+// Model-error declarations included in the certified measurement boxes.
+// Station geodetic position error per ECEF axis (10 m survey/plate-motion bound).
+const STATION_POS_SIGMA_KM: f64 = 0.010;
+// Conservative lower bound on topocentric range used for the station-direction bound.
+const MIN_RANGE_KM: f64 = 300.0;
+// UT1-UTC uncertainty (2 ms) rotates the Earth-fixed station by OMEGA*2 ms.
+const UT1_SIGMA_S: f64 = 0.002;
+// Step-doubling RK4 truncation-error safety factor (h=5 s vs h/2=2.5 s).
+const RK4_TRUNC_SAFETY: f64 = 4.0;
 const RANGE_SIGMA_KM: f64 = 0.02; // 20 m
 const RANGE_RATE_SIGMA_KM_S: f64 = 0.001; // 1 m/s
 const DIR_COSINE_SIGMA: f64 = 0.001; // 1 mrad line-of-sight component
@@ -70,6 +88,12 @@ impl Dual {
     fn constant(x: f64) -> Dual {
         Dual {
             v: Iv::point(x),
+            d: [Iv::point(0.0); NSTATE],
+        }
+    }
+    fn constant_iv(v: Iv) -> Dual {
+        Dual {
+            v,
             d: [Iv::point(0.0); NSTATE],
         }
     }
@@ -137,11 +161,18 @@ impl Dual {
 // ------------------------------------------------------- real radar geometry
 #[derive(Clone, Copy)]
 struct RadarSite {
-    r: [f64; 3], // ECI station position, km
-    v: [f64; 3], // ECI station velocity from Earth rotation, km/s
-    e: [f64; 3], // ECI east unit vector
-    n: [f64; 3], // ECI north unit vector
-    u: [f64; 3], // ECI up unit vector (elevation mask checks)
+    r: [f64; 3], // nominal ECI station position, km
+    v: [f64; 3], // nominal ECI station velocity from Earth rotation, km/s
+    e: [f64; 3], // nominal ECI east unit vector
+    n: [f64; 3], // nominal ECI north unit vector
+    u: [f64; 3], // nominal ECI up unit vector (elevation mask checks)
+    // Interval enclosures carry the declared station-position, UT1/Earth-rotation
+    // and station-direction errors into every certification calculation.
+    ri: [Iv; 3],
+    vi: [Iv; 3],
+    ei: [Iv; 3],
+    ni: [Iv; 3],
+    ui: [Iv; 3],
 }
 
 fn gmst_rad(jd: f64) -> f64 {
@@ -167,31 +198,60 @@ fn station_site(station: usize, unix_s: f64) -> RadarSite {
     let jd = unix_s / 86400.0 + 2440587.5;
     let th = gmst_rad(jd);
     let (sin_th, cos_th) = th.sin_cos();
-    let r = [
-        cos_th * xe - sin_th * ye,
-        sin_th * xe + cos_th * ye,
-        ze,
-    ];
-    let v = [-OMEGA_EARTH_RAD_S * r[1], OMEGA_EARTH_RAD_S * r[0], 0.0];
-    let rotate = |q: [f64; 3]| {
+    let ecef = [[xe, ye, ze], [-sin_lon, cos_lon, 0.0],
+        [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
+        [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]];
+    let rot_f64 = |q: [f64; 3]| {
         [
             cos_th * q[0] - sin_th * q[1],
             sin_th * q[0] + cos_th * q[1],
             q[2],
         ]
     };
-    let e = rotate([-sin_lon, cos_lon, 0.0]);
-    let n = rotate([
-        -sin_lat * cos_lon,
-        -sin_lat * sin_lon,
-        cos_lat,
-    ]);
-    let u = rotate([
-        cos_lat * cos_lon,
-        cos_lat * sin_lon,
-        sin_lat,
-    ]);
-    RadarSite { r, v, e, n, u }
+    let r = rot_f64(ecef[0]);
+    let v = [-OMEGA_EARTH_RAD_S * r[1], OMEGA_EARTH_RAD_S * r[0], 0.0];
+    let e = rot_f64(ecef[1]);
+    let n = rot_f64(ecef[2]);
+    let u = rot_f64(ecef[3]);
+
+    // Interval rotation: UT1 uncertainty is a symmetric angle box of width
+    // OMEGA*UT1_SIGMA_S.  |d sin|, |d cos| <= dtheta bounds the unit circle
+    // slope, so [nominal -/+ dtheta] encloses every rotation in the box.
+    let dtheta = OMEGA_EARTH_RAD_S * UT1_SIGMA_S;
+    let sin_iv = Iv::new(sin_th - dtheta, sin_th + dtheta);
+    let cos_iv = Iv::new(cos_th - dtheta, cos_th + dtheta);
+    let rot_iv = |q: [f64; 3]| -> [Iv; 3] {
+        [
+            cos_iv.mul(Iv::point(q[0])).sub(sin_iv.mul(Iv::point(q[1]))),
+            sin_iv.mul(Iv::point(q[0])).add(cos_iv.mul(Iv::point(q[1]))),
+            Iv::point(q[2]),
+        ]
+    };
+    let widen_pos = |q: Iv| Iv::new(q.lo - STATION_POS_SIGMA_KM, q.hi + STATION_POS_SIGMA_KM);
+    let ri = {
+        let q = rot_iv(ecef[0]);
+        [widen_pos(q[0]), widen_pos(q[1]), widen_pos(q[2])]
+    };
+    let vi = [
+        ri[1].scale(-OMEGA_EARTH_RAD_S),
+        ri[0].scale(OMEGA_EARTH_RAD_S),
+        Iv::point(0.0),
+    ];
+    let dir_sigma = 2.0 * STATION_POS_SIGMA_KM / MIN_RANGE_KM;
+    let widen_dir = |q: Iv| Iv::new(q.lo - dir_sigma, q.hi + dir_sigma);
+    let ei = {
+        let q = rot_iv(ecef[1]);
+        [widen_dir(q[0]), widen_dir(q[1]), widen_dir(q[2])]
+    };
+    let ni = {
+        let q = rot_iv(ecef[2]);
+        [widen_dir(q[0]), widen_dir(q[1]), widen_dir(q[2])]
+    };
+    let ui = {
+        let q = rot_iv(ecef[3]);
+        [widen_dir(q[0]), widen_dir(q[1]), widen_dir(q[2])]
+    };
+    RadarSite { r, v, e, n, u, ri, vi, ei, ni, ui }
 }
 
 fn obs_sigma(k: usize) -> f64 {
@@ -213,8 +273,8 @@ fn radar_dual(st: &State, site: &RadarSite) -> [Dual; OBS_PER_TRACK] {
     let mut rho = [Dual::constant(0.0); 3];
     let mut dv = [Dual::constant(0.0); 3];
     for i in 0..3 {
-        rho[i] = st[i].sub(Dual::constant(site.r[i]));
-        dv[i] = st[3 + i].sub(Dual::constant(site.v[i]));
+        rho[i] = st[i].sub(Dual::constant_iv(site.ri[i]));
+        dv[i] = st[3 + i].sub(Dual::constant_iv(site.vi[i]));
     }
     let r2 = rho[0]
         .mul(rho[0])
@@ -227,14 +287,14 @@ fn radar_dual(st: &State, site: &RadarSite) -> [Dual; OBS_PER_TRACK] {
         .add(rho[2].mul(dv[2]))
         .div(range);
     let east = rho[0]
-        .mul(Dual::constant(site.e[0]))
-        .add(rho[1].mul(Dual::constant(site.e[1])))
-        .add(rho[2].mul(Dual::constant(site.e[2])))
+        .mul(Dual::constant_iv(site.ei[0]))
+        .add(rho[1].mul(Dual::constant_iv(site.ei[1])))
+        .add(rho[2].mul(Dual::constant_iv(site.ei[2])))
         .div(range);
     let north = rho[0]
-        .mul(Dual::constant(site.n[0]))
-        .add(rho[1].mul(Dual::constant(site.n[1])))
-        .add(rho[2].mul(Dual::constant(site.n[2])))
+        .mul(Dual::constant_iv(site.ni[0]))
+        .add(rho[1].mul(Dual::constant_iv(site.ni[1])))
+        .add(rho[2].mul(Dual::constant_iv(site.ni[2])))
         .div(range);
     [range, range_rate, east, north]
 }
@@ -420,19 +480,23 @@ fn rk4_step_f64(y: [f64; NSTATE], h: f64) -> [f64; NSTATE] {
     out
 }
 
-fn propagate_f64(x0: [f64; NSTATE]) -> Vec<[f64; NSTATE]> {
+fn propagate_f64_dt(x0: [f64; NSTATE], dt: f64) -> Vec<[f64; NSTATE]> {
     let mut y = x0;
     let mut out = Vec::with_capacity(EPOCHS.len());
     let mut t = 0.0;
     for &target in EPOCHS.iter() {
-        let steps = ((target - t) / DT_S).round() as usize;
+        let steps = ((target - t) / dt).round() as usize;
         for _ in 0..steps {
-            y = rk4_step_f64(y, DT_S);
+            y = rk4_step_f64(y, dt);
         }
         out.push(y);
         t = target;
     }
     out
+}
+
+fn propagate_f64(x0: [f64; NSTATE]) -> Vec<[f64; NSTATE]> {
+    propagate_f64_dt(x0, DT_S)
 }
 
 fn point_interval_array(x: &[f64; NSTATE]) -> [Iv; NSTATE] {
@@ -507,6 +571,76 @@ fn load_reference_state(path: &str) -> Result<(String, String, [f64; NSTATE], St
         return Err("non-finite epoch_unix_s".to_string());
     }
     Ok((name.to_string(), norad, x, source, epoch_unix))
+}
+
+// Load the higher-fidelity Orekit reference state (ISS ZARYA, nodrag case, 6 h).
+fn load_orekit_state(path: &str) -> Result<(String, String, [f64; NSTATE], String, f64), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    if text.contains("\"NaN\"") || text.contains("nan") || text.contains("inf") {
+        return Err("non-finite token in orekit reference".to_string());
+    }
+    let source = text
+        .lines()
+        .find_map(|l| {
+            let s = l.trim();
+            s.strip_prefix("\"generator\": \"")
+                .and_then(|r| r.strip_suffix("\","))
+                .map(|x| x.to_string())
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let nodrag = text
+        .find("\"name\": \"nodrag\"")
+        .ok_or_else(|| "nodrag case not found in orekit_ref.json".to_string())?;
+    let rest = &text[nodrag..];
+    let iss_rel = rest
+        .find("\"norad\": \"25544\"")
+        .ok_or_else(|| "ISS (ZARYA) not found in nodrag case".to_string())?;
+    let tail = &rest[iss_rel..];
+    let epoch_pos = tail
+        .find("\"epoch_unix_s\":")
+        .ok_or_else(|| "missing epoch_unix_s in orekit reference".to_string())?;
+    let epoch_txt: String = tail[epoch_pos + "\"epoch_unix_s\":".len()..]
+        .chars()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+' || *c == 'e' || *c == 'E')
+        .collect();
+    let epoch_unix = epoch_txt
+        .parse::<f64>()
+        .map_err(|e| format!("bad orekit epoch_unix_s: {e}"))?;
+    if !epoch_unix.is_finite() {
+        return Err("non-finite orekit epoch".to_string());
+    }
+    let h6 = tail
+        .find("\"hours\": 6.0")
+        .ok_or_else(|| "missing 6 h orekit state".to_string())?;
+    let state_tail = &tail[h6..];
+    fn arr3(s: &str, key: &str) -> Result<[f64; 3], String> {
+        let kpos = s.find(key).ok_or_else(|| format!("missing {key}"))?;
+        let rest = &s[kpos + key.len()..];
+        let open = rest.find('[').ok_or_else(|| format!("missing [ for {key}"))?;
+        let close = rest[open..]
+            .find(']')
+            .ok_or_else(|| format!("missing ] for {key}"))?;
+        let vals: Vec<f64> = rest[open + 1..open + close]
+            .split(',')
+            .map(|v| v.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("bad number in {key}: {e}"))?;
+        if vals.len() != 3 || vals.iter().any(|v| !v.is_finite()) {
+            return Err(format!("{key} is not 3 finite values"));
+        }
+        Ok([vals[0], vals[1], vals[2]])
+    }
+    let r = arr3(state_tail, "\"r_km\"")?;
+    let v = arr3(state_tail, "\"v_km_s\"")?;
+    let x = [r[0], r[1], r[2], v[0], v[1], v[2]];
+    Ok((
+        "ISS (ZARYA)".to_string(),
+        "25544".to_string(),
+        x,
+        source,
+        epoch_unix,
+    ))
 }
 
 // ------------------------------------------------------------- linear algebra
@@ -683,26 +817,222 @@ fn check_truth_in_observation_intervals(
     true
 }
 
+// ------------------------------------------------- exact dyadic cross-check
+// Independent re-evaluation of the nonlinear observation map H(X) using the
+// shared 120-bit exact dyadic interval backend (tools/exact_dyadic.rs).  The
+// exact check covers the RK4 state propagation and the radar observation
+// chain over the whole initial box; the interval Jacobian, least-squares left
+// inverse and Krawczyk contraction arithmetic remain outward-rounded f64.
+fn dy_from_f64(x: f64) -> Dyadic {
+    if x == 0.0 {
+        return Dyadic::zero();
+    }
+    let bits = x.to_bits();
+    let sign = if (bits >> 63) != 0 { -1i128 } else { 1i128 };
+    let exp_bits = ((bits >> 52) & 0x7ff) as i32;
+    let frac = (bits & ((1u64 << 52) - 1)) as i128;
+    let (mant, exp) = if exp_bits == 0 {
+        (frac, -1074i32)
+    } else {
+        ((1i128 << 52) | frac, exp_bits - 1075)
+    };
+    Dyadic::from_big(Big::from_i128(sign * mant), exp)
+}
+
+fn ex_iv_from_f64_iv(iv: Iv) -> exact_dyadic::Iv {
+    exact_dyadic::Iv::new(dy_from_f64(iv.lo), dy_from_f64(iv.hi))
+}
+
+fn ex_point(x: f64) -> exact_dyadic::Iv {
+    exact_dyadic::Iv::point(dy_from_f64(x))
+}
+
+// Integer floor square root by Newton iteration on Big (public API only).
+fn big_isqrt(n: &Big) -> Big {
+    if n.is_zero() {
+        return Big::zero();
+    }
+    let bits = n.bit_len();
+    let mut x = Big::one().shl((bits + 1) / 2);
+    loop {
+        let (q, _) = Big::divmod_abs(n, &x);
+        let y = x.add(&q).shr(1);
+        if y.cmp_signed(&x) != std::cmp::Ordering::Less {
+            return x;
+        }
+        x = y;
+    }
+}
+
+// Outward-rounded square root of one positive dyadic endpoint.  Write
+// x = m*2^e with e even, scale by 2^(2K), take the integer floor sqrt, and
+// round the lower (root) and upper (root+1) endpoints away to PREC bits.
+fn dy_sqrt_endpoint(x: &Dyadic, round: Round) -> Dyadic {
+    if x.is_zero() {
+        return Dyadic::zero();
+    }
+    let mut m = x.m.clone();
+    let mut e = x.exp;
+    if e % 2 != 0 {
+        m = m.shl(1);
+        e -= 1;
+    }
+    let k = exact_dyadic::PREC as i32 + 4;
+    let n = m.shl((2 * k) as u32);
+    let r = big_isqrt(&n);
+    let e_out = e / 2 - k;
+    match round {
+        Round::Down => Dyadic::from_big(r, e_out).round(Round::Down),
+        Round::Up => Dyadic::from_big(r.add(&Big::one()), e_out).round(Round::Up),
+    }
+}
+
+fn ex_sqrt(x: &exact_dyadic::Iv) -> exact_dyadic::Iv {
+    assert!(
+        x.lo.signum() >= 0 && x.hi.signum() >= 0,
+        "exact sqrt of negative interval [{}, {}]",
+        x.lo.to_f64(),
+        x.hi.to_f64()
+    );
+    let lo = dy_sqrt_endpoint(&x.lo, Round::Down);
+    let hi = dy_sqrt_endpoint(&x.hi, Round::Up);
+    exact_dyadic::Iv::new(lo, hi)
+}
+
+fn ex_rk4_step(y: [exact_dyadic::Iv; NSTATE], h: f64) -> [exact_dyadic::Iv; NSTATE] {
+    fn deriv(y: [exact_dyadic::Iv; NSTATE]) -> [exact_dyadic::Iv; NSTATE] {
+        let r2 = y[0].mul(&y[0]).add(&y[1].mul(&y[1])).add(&y[2].mul(&y[2]));
+        let r = ex_sqrt(&r2);
+        let r3 = r2.mul(&r);
+        let neg_mu = exact_dyadic::Iv::point(dy_from_f64(-MU));
+        let one = exact_dyadic::Iv::one();
+        let inv_r3 = one.div_pos(&r3);
+        let ax = neg_mu.mul(&y[0]).mul(&inv_r3);
+        let ay = neg_mu.mul(&y[1]).mul(&inv_r3);
+        let az = neg_mu.mul(&y[2]).mul(&inv_r3);
+        [y[3].clone(), y[4].clone(), y[5].clone(), ax, ay, az]
+    }
+    let hiv = ex_point(h);
+    let half_h = ex_point(0.5 * h);
+    let k1 = deriv(y.clone());
+    let mut y2 = y.clone();
+    for i in 0..NSTATE {
+        y2[i] = y[i].add(&k1[i].mul(&half_h));
+    }
+    let k2 = deriv(y2);
+    let mut y3 = y.clone();
+    for i in 0..NSTATE {
+        y3[i] = y[i].add(&k2[i].mul(&half_h));
+    }
+    let k3 = deriv(y3);
+    let mut y4 = y.clone();
+    for i in 0..NSTATE {
+        y4[i] = y[i].add(&k3[i].mul(&hiv));
+    }
+    let k4 = deriv(y4);
+    let six = exact_dyadic::Iv::from_i128(6);
+    let h_over_6 = hiv.div_pos(&six);
+    let mut out = y.clone();
+    for i in 0..NSTATE {
+        let s = k1[i]
+            .add(&k2[i].mul(&exact_dyadic::Iv::from_i128(2)))
+            .add(&k3[i].mul(&exact_dyadic::Iv::from_i128(2)))
+            .add(&k4[i]);
+        out[i] = y[i].add(&s.mul(&h_over_6));
+    }
+    out
+}
+
+fn ex_radar_obs(st: &[exact_dyadic::Iv; NSTATE], site: &RadarSite) -> [exact_dyadic::Iv; OBS_PER_TRACK] {
+    let mut rho: [exact_dyadic::Iv; 3] = std::array::from_fn(|_| exact_dyadic::Iv::zero());
+    let mut dv: [exact_dyadic::Iv; 3] = std::array::from_fn(|_| exact_dyadic::Iv::zero());
+    for i in 0..3 {
+        rho[i] = st[i].sub(&ex_iv_from_f64_iv(site.ri[i]));
+        dv[i] = st[3 + i].sub(&ex_iv_from_f64_iv(site.vi[i]));
+    }
+    let r2 = rho[0].mul(&rho[0]).add(&rho[1].mul(&rho[1])).add(&rho[2].mul(&rho[2]));
+    let range = ex_sqrt(&r2);
+    let range_rate = rho[0]
+        .mul(&dv[0])
+        .add(&rho[1].mul(&dv[1]))
+        .add(&rho[2].mul(&dv[2]))
+        .div_pos(&range);
+    let east = rho[0]
+        .mul(&ex_iv_from_f64_iv(site.ei[0]))
+        .add(&rho[1].mul(&ex_iv_from_f64_iv(site.ei[1])))
+        .add(&rho[2].mul(&ex_iv_from_f64_iv(site.ei[2])))
+        .div_pos(&range);
+    let north = rho[0]
+        .mul(&ex_iv_from_f64_iv(site.ni[0]))
+        .add(&rho[1].mul(&ex_iv_from_f64_iv(site.ni[1])))
+        .add(&rho[2].mul(&ex_iv_from_f64_iv(site.ni[2])))
+        .div_pos(&range);
+    [range, range_rate, east, north]
+}
+
+fn ex_h_value(xbox: &[Iv; NSTATE], epoch_unix: f64) -> Vec<exact_dyadic::Iv> {
+    let mut y: [exact_dyadic::Iv; NSTATE] = std::array::from_fn(|i| ex_iv_from_f64_iv(xbox[i]));
+    let mut t = 0.0f64;
+    let mut out = Vec::with_capacity(NOBS);
+    for (k, &target) in EPOCHS.iter().enumerate() {
+        let steps = ((target - t) / DT_S).round() as usize;
+        for _ in 0..steps {
+            y = ex_rk4_step(y, DT_S);
+        }
+        for s in 0..NSTATIONS {
+            if EPOCH_MASK[k] & (1u8 << s) == 0 {
+                continue;
+            }
+            let site = station_site(s, epoch_unix + target);
+            let obs = ex_radar_obs(&y, &site);
+            for o in obs {
+                out.push(o);
+            }
+        }
+        t = target;
+    }
+    assert_eq!(out.len(), NOBS, "exact radar observation count");
+    out
+}
+
+fn ex_contains(big: &exact_dyadic::Iv, small: &exact_dyadic::Iv) -> bool {
+    small.lo.cmp_val(&big.lo) != std::cmp::Ordering::Less
+        && small.hi.cmp_val(&big.hi) != std::cmp::Ordering::Greater
+}
+
 fn main() {
     let path = env::args()
         .nth(1)
-        .unwrap_or_else(|| "data/tle/sgp4_ref.json".to_string());
-    let (name, norad, x_ref, source, epoch_unix) = match load_reference_state(&path) {
+        .unwrap_or_else(|| "data/orekit/orekit_ref.json".to_string());
+    // Keep the SGP4 reference parse as a hard fail-closed fixture check, then
+    // use the higher-fidelity Orekit state as the reference truth.
+    if let Err(e) = load_reference_state("data/tle/sgp4_ref.json") {
+        eprintln!("certified_od: SGP4 fixture check failed: {e}");
+        std::process::exit(1);
+    }
+    let (name, norad, x_ref, source, epoch_unix_raw) = match load_orekit_state(&path) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("certified_od: reference load failed: {e}");
             std::process::exit(1);
         }
     };
-    // Propagate the real reference state to the radar-pass start epoch.
+    // Propagate the high-fidelity reference state (6 h point) to the radar-pass
+    // start epoch using the declared two-body RK4 model.
     let mut x_truth = x_ref;
-    for _ in 0..((EPOCH_BASE_S / DT_S).round() as usize) {
-        x_truth = rk4_step_f64(x_truth, DT_S);
+    let pre_h = if PASS_START_FROM_REF_S < 0.0 { -DT_S * 0.5 } else { DT_S * 0.5 };
+    let pre_steps = (PASS_START_FROM_REF_S.abs() / (DT_S * 0.5)).round() as usize;
+    for _ in 0..pre_steps {
+        x_truth = rk4_step_f64(x_truth, pre_h);
     }
-    let epoch_unix = epoch_unix + EPOCH_BASE_S;
+    let epoch_unix = epoch_unix_raw + EPOCH_BASE_S;
 
-    let truth_epochs = propagate_f64(x_truth);
+    // Fine-step (h/2) truth trajectory and coarse-step (h) comparison give a
+    // declared RK4 truncation-error term via step doubling.
+    let truth_epochs_fine = propagate_f64_dt(x_truth, DT_S * 0.5);
+    let truth_epochs_coarse = propagate_f64(x_truth);
     let mut truth_meas = Vec::with_capacity(NOBS);
+    let mut coarse_meas = Vec::with_capacity(NOBS);
     let mut min_elevation = 180.0f64;
     for (k, &target) in EPOCHS.iter().enumerate() {
         for s in 0..NSTATIONS {
@@ -710,20 +1040,35 @@ fn main() {
                 continue;
             }
             let site = station_site(s, epoch_unix + target);
-            let meas = radar_obs_f64(&truth_epochs[k], &site);
+            let meas = radar_obs_f64(&truth_epochs_fine[k], &site);
+            let meas_c = radar_obs_f64(&truth_epochs_coarse[k], &site);
             truth_meas.extend_from_slice(&meas);
-            min_elevation = min_elevation.min(elevation_deg(&truth_epochs[k], &site));
+            coarse_meas.extend_from_slice(&meas_c);
+            min_elevation = min_elevation.min(elevation_deg(&truth_epochs_fine[k], &site));
         }
     }
     assert_eq!(truth_meas.len(), NOBS, "truth radar observation count");
 
-    // Synthetic bounded-noise radar measurement box: each observable is an
-    // interval of width +/- its declared sensor sigma around the truth image.
+    // Measurement box: declared sensor sigma, the step-doubling RK4 truncation
+    // term, and the interval image width of the station-position/UT1 error
+    // terms (already carried inside the interval observation map H).
+    let h_truth_iv = h_value(&point_interval_array(&x_truth), epoch_unix);
     let mut y = Vec::with_capacity(NOBS);
+    let mut rk4_trunc_obs_max = 0.0f64;
     for k in 0..NOBS {
-        let val = truth_meas[k];
-        let sig = obs_sigma(k);
-        y.push(Iv::new(val - sig, val + sig));
+        let fine = truth_meas[k];
+        let trunc = RK4_TRUNC_SAFETY * (fine - coarse_meas[k]).abs();
+        rk4_trunc_obs_max = rk4_trunc_obs_max.max((fine - coarse_meas[k]).abs());
+        let hhalf = (h_truth_iv[k].lo - fine).abs().max((h_truth_iv[k].hi - fine).abs());
+        let w = obs_sigma(k) + trunc + hhalf + 1e-12;
+        y.push(Iv::new(fine - w, fine + w));
+    }
+    let mut rk4_trunc_state_max = 0.0f64;
+    for k in 0..EPOCHS.len() {
+        for i in 0..NSTATE {
+            rk4_trunc_state_max =
+                rk4_trunc_state_max.max((truth_epochs_fine[k][i] - truth_epochs_coarse[k][i]).abs());
+        }
     }
 
     // Certified-box initial enclosure centered at the reference truth state.
@@ -811,9 +1156,9 @@ fn main() {
             }
             let site = station_site(s, epoch_unix + target);
             let rho = [
-                traj_box[k][0].v.sub(Iv::point(site.r[0])),
-                traj_box[k][1].v.sub(Iv::point(site.r[1])),
-                traj_box[k][2].v.sub(Iv::point(site.r[2])),
+                traj_box[k][0].v.sub(site.ri[0]),
+                traj_box[k][1].v.sub(site.ri[1]),
+                traj_box[k][2].v.sub(site.ri[2]),
             ];
             let range = rho[0]
                 .mul(rho[0])
@@ -821,9 +1166,9 @@ fn main() {
                 .add(rho[2].mul(rho[2]))
                 .sqrt();
             let up = rho[0]
-                .scale(site.u[0])
-                .add(rho[1].scale(site.u[1]))
-                .add(rho[2].scale(site.u[2]));
+                .mul(site.ui[0])
+                .add(rho[1].mul(site.ui[1]))
+                .add(rho[2].mul(site.ui[2]));
             let sin_el = up.div(range);
             if !(sin_el.lo > sin_mask + 1e-12) {
                 elevation_box_ok = false;
@@ -846,8 +1191,21 @@ fn main() {
     let tampered_krawczyk_fails = !kt.inclusion || !kt.k_box.iter().all(|b| b.lo.is_finite() && b.hi.is_finite());
     let inconsistent_rejected = tampered_disjoint && tampered_krawczyk_fails;
 
+    // Independent exact-dyadic cross-check of the observation map H(X) and the
+    // reference point image in the measurement box.
+    let ex_h_box = ex_h_value(&xbox, epoch_unix);
+    let exact_h_contained_in_f64 = (0..NOBS).all(|k| {
+        let f = ex_iv_from_f64_iv(h_box[k]);
+        ex_contains(&f, &ex_h_box[k])
+    });
+    let ex_h_truth = ex_h_value(&point_interval_array(&x_truth), epoch_unix);
+    let exact_truth_in_y = (0..NOBS).all(|k| {
+        ex_h_truth[k].lo.cmp_val(&dy_from_f64(y[k].lo)) != std::cmp::Ordering::Less
+            && ex_h_truth[k].hi.cmp_val(&dy_from_f64(y[k].hi)) != std::cmp::Ordering::Greater
+    });
+
     println!("certified_od_model interval_krawczyk_two_body_rk4_radar_geometry");
-    println!("certified_od_measurement synthetic_radar_geometry_bounded_noise_interval_box");
+    println!("certified_od_measurement high_fidelity_orekit_reference_bounded_noise_plus_model_error_interval_box");
     println!("certified_od_observable topocentric_range_range_rate_enu_direction_cosines");
     println!("certified_od_radar_geometry wgs84_gmst_eci_station_velocity");
     println!("certified_od_radar_sites {NSTATIONS}");
@@ -865,17 +1223,34 @@ fn main() {
     println!("certified_od_radar_elevation_certified_over_box {}", if elevation_box_ok { 1 } else { 0 });
     println!("certified_od_provenance {}", source.replace(' ', "_"));
     println!("certified_od_reference_file {path}");
+    println!("certified_od_reference_model orekit_nodrag_eme2000_egm96_36x36_sun_moon_srp");
+    println!("certified_od_reference_state_hours 6");
+    println!("certified_od_station_pos_sigma_km {STATION_POS_SIGMA_KM}");
+    println!("certified_od_station_dir_sigma {:.12}", 2.0 * STATION_POS_SIGMA_KM / MIN_RANGE_KM);
+    println!("certified_od_ut1_sigma_s {UT1_SIGMA_S}");
+    println!("certified_od_ut1_rotation_rad {:.12e}", OMEGA_EARTH_RAD_S * UT1_SIGMA_S);
+    println!("certified_od_rk4_truncation_safety {RK4_TRUNC_SAFETY}");
+    println!("certified_od_rk4_truncation_state_max_km {:.12e}", rk4_trunc_state_max);
+    println!("certified_od_rk4_truncation_obs_max {:.12e}", rk4_trunc_obs_max);
+    println!("certified_od_model_error_applied 1");
+    println!("certified_od_exact_backend 120bit_dyadic_outward");
+    println!("certified_od_exact_scope rk4_state_and_radar_observation_map_over_box");
+    println!("certified_od_exact_h_contained_in_f64 {}", if exact_h_contained_in_f64 { 1 } else { 0 });
+    println!("certified_od_exact_truth_image_in_y {}", if exact_truth_in_y { 1 } else { 0 });
     println!("certified_od_satellite {name}");
     println!("certified_od_norad {norad}");
     println!("certified_od_state_dim 6");
     println!("certified_od_observation_dim {NOBS}");
     println!("certified_od_epoch_base_s {EPOCH_BASE_S}");
-    println!("certified_od_epochs_s 11820,11850,11880,11910,11940,12000,12060,12090");
+    println!(
+        "certified_od_epochs_s {}",
+        EPOCHS.iter().map(|e| format!("{}", (EPOCH_BASE_S + e) as i64)).collect::<Vec<_>>().join(",")
+    );
     println!("certified_od_rk4_dt_s {DT_S}");
     println!("certified_od_range_sigma_km {RANGE_SIGMA_KM}");
     println!("certified_od_range_rate_sigma_km_s {RANGE_RATE_SIGMA_KM_S}");
     println!("certified_od_dir_cosine_sigma {DIR_COSINE_SIGMA}");
-    println!("certified_od_obs_within_declared_sigma {}", if truth_in_obs { 1 } else { 0 });
+    println!("certified_od_obs_within_declared_error_box {}", if truth_in_obs { 1 } else { 0 });
     println!("certified_od_out_of_sigma_rejected {}", if out_of_sigma_rejected { 1 } else { 0 });
     println!("certified_od_krawczyk_inclusion {}", if kr.inclusion { 1 } else { 0 });
     println!("certified_od_contraction_metric box_scaled_inf_norm");
@@ -910,7 +1285,9 @@ fn main() {
         && pos_radius > 0.0
         && vel_radius > 0.0
         && quantized_in_box
-        && inconsistent_rejected;
+        && inconsistent_rejected
+        && exact_h_contained_in_f64
+        && exact_truth_in_y;
     if ok {
         println!("certified_od_result ok");
     } else {
