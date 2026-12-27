@@ -80,7 +80,17 @@ README_RECEIPTS|Certified OD box radius velocity km/s|certified_od.log|certified
 README_RECEIPTS|Certified OD model error applied|certified_od.log|certified_od_model_error_applied
 README_RECEIPTS|Certified OD exact backend|certified_od.log|certified_od_exact_backend
 README_RECEIPTS|Certified OD exact h contained in f64 box|certified_od.log|certified_od_exact_h_contained_in_f64
+README_RECEIPTS|Certified OD exact contraction upper|certified_od.log|certified_od_exact_contraction_upper
+README_RECEIPTS|Certified OD exact Krawczyk inclusion|certified_od.log|certified_od_exact_krawczyk_inclusion
+README_RECEIPTS|Certified OD exact left-inverse residual upper|certified_od.log|certified_od_exact_left_inverse_residual_upper
 README_RECEIPTS|Certified OD out-of-sigma rejected|certified_od.log|certified_od_out_of_sigma_rejected
+README_RECEIPTS|Recorded SLR OD data SHA-256|recorded_od.log|recorded_od_data_sha256
+README_RECEIPTS|Recorded SLR OD observations|recorded_od.log|recorded_od_observations
+README_RECEIPTS|Recorded SLR OD fit RMS km|recorded_od.log|recorded_od_fit_rms_km
+README_RECEIPTS|Recorded SLR OD fit max abs km|recorded_od.log|recorded_od_fit_max_abs_km
+README_RECEIPTS|Recorded SLR OD Krawczyk contraction|recorded_od.log|recorded_od_krawczyk_contraction
+README_RECEIPTS|Recorded SLR OD Krawczyk inclusion|recorded_od.log|recorded_od_krawczyk_inclusion
+README_RECEIPTS|Recorded SLR OD scope|recorded_od.log|recorded_od_scope
 README_RECEIPTS|Certified OD tampered observations disjoint|certified_od.log|certified_od_tampered_disjoint
 README_RECEIPTS|Certified FMM model|certified_fmm.log|certified_fmm_model
 README_RECEIPTS|Certified FMM rigorous error upper|certified_fmm.log|certified_fmm_rigorous_error_upper
@@ -98,6 +108,12 @@ README_RECEIPTS|Kessler calibrated collapse year lower / upper|kessler_equilibri
 README_RECEIPTS|Kessler interval-power collapse year lower / upper|kessler_equilibrium.log|kessler_collapse_interval_iteration_lo+kessler_collapse_interval_iteration_hi
 README_RECEIPTS|Kessler exact dyadic backend|kessler_equilibrium.log|kessler_exact_dyadic_backend
 README_RECEIPTS|Kessler exact Collatz cross-check|kessler_equilibrium.log|kessler_exact_collatz_crosscheck
+README_RECEIPTS|Kessler RCS coverage objects|kessler_equilibrium.log|kessler_rcs_coverage_objects
+README_RECEIPTS|Kessler RCS debris d_eq quantiles m|kessler_equilibrium.log|kessler_rcs_debris_d_eq_m
+README_RECEIPTS|Kessler RCS HBD scenario m|kessler_equilibrium.log|kessler_rcs_hbd_scenario_m
+README_RECEIPTS|Kessler RCS scenario rho lower / upper|kessler_equilibrium.log|kessler_rcs_scenario_rho_lo+kessler_rcs_scenario_rho_hi
+README_RECEIPTS|Kessler RCS scenario collapse year lower / upper|kessler_equilibrium.log|kessler_rcs_scenario_collapse_year_lo+kessler_rcs_scenario_collapse_year_hi
+README_RECEIPTS|Kessler RCS scenario scope|kessler_equilibrium.log|kessler_rcs_scenario_scope
 README_RECEIPTS|Kessler perturbed straddle rejected|kessler_equilibrium.log|kessler_perturbed_straddle_rejected
 README_RECEIPTS|Certified avoidance model|certified_avoidance.log|certified_avoidance_model
 README_RECEIPTS|Certified avoidance dynamics|certified_avoidance.log|certified_avoidance_dynamics
@@ -134,6 +150,11 @@ README_RECEIPTS|J2+drag long horizon ticks|orbit_j2_drag_run.log|j2dr_horizon_ti
 README_RECEIPTS|J2+drag long rewind max delta|orbit_j2_drag_run.log|j2dr_long_rewind_max_delta
 README_RECEIPTS|J2+drag stored snapshots|orbit_j2_drag_run.log|j2dr_stored_snapshots
 README_RECEIPTS|J2+drag result|orbit_j2_drag_run.log|j2dr_result
+README_RECEIPTS|J2 gate model|orbit_j2_drag_gate_export.log|j2dr_gate_model
+README_RECEIPTS|J2 gate width|orbit_j2_drag_gate_export.log|j2dr_gate_width
+README_RECEIPTS|J2 gate count|orbit_j2_drag_gate_export.log|j2dr_gate_gates
+README_RECEIPTS|J2 gate wires|orbit_j2_drag_gate_export.log|j2dr_gate_wires
+README_RECEIPTS|J2 gate parity vectors|orbit_j2_drag_gate_export.log|j2dr_gate_vectors
 README_RECEIPTS|Orbit fields|orbit_run.log|orbit_fields
 README_RECEIPTS|Orbit energy drift|orbit_run.log|energy_drift
 README_RECEIPTS|Orbit momentum delta|orbit_run.log|momentum_delta
@@ -186,6 +207,10 @@ NASA_RESULTS|MASTER-8 reference shell flux, 800+/-50 km|op_crash.log|reference_s
 NASA_RESULTS|CRASH clock, 10k sats x 10 m2 at 800+/-50 km, years|op_crash.log|crash_clock_constellation_years
 NASA_RESULTS|Zero-float certified FE Pc, synthetic case, ppm|certified_fe.log|certified_fe_synthetic_ppm_lo+certified_fe_synthetic_ppm_hi
 NASA_RESULTS|Certified Krawczyk OD contraction (ISS, radar geometry, sigma box)|certified_od.log|certified_od_contraction_factor
+NASA_RESULTS|Certified OD exact-dyadic contraction upper|certified_od.log|certified_od_exact_contraction_upper
+NASA_RESULTS|Recorded SLR OD fit RMS, GRACE-FO-1, km|recorded_od.log|recorded_od_fit_rms_km
+NASA_RESULTS|Recorded SLR OD Krawczyk contraction|recorded_od.log|recorded_od_krawczyk_contraction
+NASA_RESULTS|Kessler RCS scenario collapse year bracket|kessler_equilibrium.log|kessler_rcs_scenario_collapse_year_lo+kessler_rcs_scenario_collapse_year_hi
 NASA_RESULTS|Certified FMM rigorous error upper (50k sample)|certified_fmm.log|certified_fmm_rigorous_error_upper
 NASA_RESULTS|Kessler spectral radius bracket (growth certified)|kessler_equilibrium.log|kessler_rho_lo+kessler_rho_hi
 NASA_RESULTS|Kessler collapse-year bracket (10x threshold)|kessler_equilibrium.log|kessler_collapse_year_lo+kessler_collapse_year_hi

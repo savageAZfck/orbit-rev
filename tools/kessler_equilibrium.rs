@@ -62,6 +62,18 @@
 // reported and used for a calibrated scenario bracket alongside the
 // conservative declared [1000, 3000] yield envelope.
 //
+// Real object-size evidence: data/catalog/satcat_rcs.csv is a pinned filter of
+// the public CelesTrak SATCAT (fetched 2026-12-27) restricted to the 14,577
+// catalog NORAD IDs.  It carries the published median radar cross-section
+// (RCS, m^2) where available.  RCS is not a physical diameter and is
+// orientation- and shape-dependent; the tool therefore reports coverage and
+// quantiles of the RCS-equivalent area diameter d_eq = 2*sqrt(RCS/pi), and
+// uses the interquartile range of pairwise sums of measured DEBRIS d_eq values
+// as an evidence-backed HBD scenario (not a confidence bound and not physical
+// size).  The declared [0.10, 0.40] m HBD envelope remains the conservative
+// main model because payload RCS coverage is sparse (360/11,896) and RCS is
+// not direct size.
+//
 // Build: rustc -O --edition 2021 tools/kessler_equilibrium.rs -o build/kessler_equilibrium
 
 mod interval;
@@ -334,6 +346,251 @@ fn sigma_interval() -> Result<Iv, String> {
         return Err("invalid cross-section interval".into());
     }
     Ok(sigma)
+}
+
+#[derive(Clone, Debug)]
+struct RcsRow {
+    object_type: String,
+    rcs_m2: Option<f64>,
+}
+
+fn parse_satcat_rcs(text: &str) -> Result<(BTreeMap<String, RcsRow>, usize, usize), String> {
+    const HEADER: &str = "norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km";
+    let normalized = text.replace('\r', "");
+    let mut lines = normalized.lines();
+    let head = lines
+        .next()
+        .ok_or_else(|| "SATCAT RCS CSV is empty".to_string())?
+        .trim();
+    if head != HEADER {
+        return Err(format!("SATCAT RCS CSV bad header '{head}'"));
+    }
+    let mut map: BTreeMap<String, RcsRow> = BTreeMap::new();
+    let mut rows = 0usize;
+    let mut with_rcs = 0usize;
+    for (ln, raw) in lines.enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() != 5 {
+            return Err(format!("SATCAT RCS CSV line {}: expected 5 fields", ln + 2));
+        }
+        let id = f[0].trim();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("SATCAT RCS CSV line {}: bad NORAD id '{id}'", ln + 2));
+        }
+        let object_type = f[1].trim();
+        if object_type.is_empty() || !object_type.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(format!(
+                "SATCAT RCS CSV line {}: bad object type '{object_type}'",
+                ln + 2
+            ));
+        }
+        let rcs_s = f[2].trim();
+        let rcs_m2 = if rcs_s.is_empty() {
+            None
+        } else {
+            let v = rcs_s
+                .parse::<f64>()
+                .map_err(|_| format!("SATCAT RCS CSV line {}: malformed RCS '{rcs_s}'", ln + 2))?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!(
+                    "SATCAT RCS CSV line {}: non-finite/non-positive RCS '{rcs_s}'",
+                    ln + 2
+                ));
+            }
+            with_rcs += 1;
+            Some(v)
+        };
+        for (col, name) in [(3usize, "apogee_km"), (4usize, "perigee_km")] {
+            let s = f[col].trim();
+            if !s.is_empty() {
+                let v = s.parse::<f64>().map_err(|_| {
+                    format!("SATCAT RCS CSV line {}: malformed {name} '{s}'", ln + 2)
+                })?;
+                if !v.is_finite() || v < 0.0 {
+                    return Err(format!(
+                        "SATCAT RCS CSV line {}: non-finite/negative {name} '{s}'",
+                        ln + 2
+                    ));
+                }
+            }
+        }
+        if map.contains_key(id) {
+            return Err(format!("SATCAT RCS CSV duplicate NORAD id {id}"));
+        }
+        map.insert(
+            id.to_string(),
+            RcsRow {
+                object_type: object_type.to_string(),
+                rcs_m2,
+            },
+        );
+        rows += 1;
+    }
+    if rows == 0 || with_rcs == 0 {
+        return Err("SATCAT RCS CSV has no rows/values".into());
+    }
+    Ok((map, rows, with_rcs))
+}
+
+fn validate_rcs_parser_selfcheck() -> Result<usize, String> {
+    const OK: &str = "norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km\n1,DEB,0.05,500,480\n2,PAY,,,\n";
+    if parse_satcat_rcs(OK).is_err() {
+        return Err("SATCAT parser rejected valid fixture".into());
+    }
+    let bad = [
+        "",
+        "norad_cat_id,object_type\n1,DEB\n",
+        "norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km\nX,DEB,0.05,,\n",
+        "norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km\n1,DEB,NaN,,\n",
+        "norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km\n1,DEB,-1,,\n",
+        "norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km\n1,DEB,0.05,,\n1,PAY,0.1,,\n",
+    ];
+    let mut rejected = 0usize;
+    for case in bad {
+        if parse_satcat_rcs(case).is_err() {
+            rejected += 1;
+        }
+    }
+    if rejected != bad.len() {
+        return Err(format!(
+            "SATCAT parser accepted {} invalid fixtures",
+            bad.len() - rejected
+        ));
+    }
+    Ok(rejected)
+}
+
+fn load_satcat_rcs() -> Result<(BTreeMap<String, RcsRow>, usize, usize), String> {
+    let path = "data/catalog/satcat_rcs.csv";
+    let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+    parse_satcat_rcs(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+#[derive(Clone, Debug)]
+struct RcsEvidence {
+    rows: usize,
+    with_rcs: usize,
+    matched: usize,
+    debris_total: usize,
+    debris_with_rcs: usize,
+    payload_total: usize,
+    payload_with_rcs: usize,
+    debris_q: [f64; 5],
+    payload_median: f64,
+    pair_lo: f64,
+    pair_hi: f64,
+    pair_count: usize,
+    hbd_scenario: Iv,
+    sigma_scenario: Iv,
+}
+
+fn quantile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let idx = ((sorted.len() - 1) as f64 * p).floor() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn rcs_evidence(
+    catalog: &[Sat],
+    satcat: &BTreeMap<String, RcsRow>,
+    rows: usize,
+    with_rcs: usize,
+) -> Result<RcsEvidence, String> {
+    let mut matched = 0usize;
+    for s in catalog {
+        if satcat.contains_key(&s.satnum) {
+            matched += 1;
+        } else {
+            return Err(format!("SATCAT RCS CSV missing catalog object {}", s.satnum));
+        }
+    }
+    if matched != catalog.len() || rows != satcat.len() {
+        return Err("SATCAT RCS CSV does not match the catalog object set".into());
+    }
+    let mut debris_d: Vec<f64> = Vec::new();
+    let mut payload_d: Vec<f64> = Vec::new();
+    let mut debris_total = 0usize;
+    let mut payload_total = 0usize;
+    for r in satcat.values() {
+        match r.object_type.as_str() {
+            "DEB" => {
+                debris_total += 1;
+                if let Some(a) = r.rcs_m2 {
+                    debris_d.push(2.0 * (a / PI).sqrt());
+                }
+            }
+            "PAY" => {
+                payload_total += 1;
+                if let Some(a) = r.rcs_m2 {
+                    payload_d.push(2.0 * (a / PI).sqrt());
+                }
+            }
+            _ => {}
+        }
+    }
+    if debris_d.len() < 100 {
+        return Err("too few measured debris RCS values for evidence".into());
+    }
+    debris_d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    payload_d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let dq = [
+        quantile(&debris_d, 0.05),
+        quantile(&debris_d, 0.25),
+        quantile(&debris_d, 0.50),
+        quantile(&debris_d, 0.75),
+        quantile(&debris_d, 0.95),
+    ];
+    let payload_median = if payload_d.is_empty() {
+        f64::NAN
+    } else {
+        quantile(&payload_d, 0.50)
+    };
+    // All unordered pairwise sums of measured debris RCS-equivalent diameters.
+    let n = debris_d.len();
+    let mut pairs: Vec<f64> = Vec::with_capacity(n * (n + 1) / 2);
+    for i in 0..n {
+        let di = debris_d[i];
+        for j in i..n {
+            pairs.push(di + debris_d[j]);
+        }
+    }
+    pairs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if pairs.iter().any(|x| !x.is_finite()) {
+        return Err("non-finite pairwise RCS diameter sum".into());
+    }
+    let pair_q25 = quantile(&pairs, 0.25);
+    let pair_q75 = quantile(&pairs, 0.75);
+    if !(pair_q25 > 0.0 && pair_q25 <= pair_q75 && pair_q75.is_finite()) {
+        return Err("invalid pairwise RCS diameter quantiles".into());
+    }
+    // Scenario bracket: outward-padded deterministic empirical IQR.
+    let hbd_scenario = Iv::new(dn(pair_q25 * (1.0 - 1e-9)), up(pair_q75 * (1.0 + 1e-9)));
+    let sigma_scenario = pi_iv().mul(hbd_scenario).mul(hbd_scenario);
+    if !hbd_scenario.ok() || !sigma_scenario.ok() || sigma_scenario.lo <= 0.0 {
+        return Err("invalid RCS HBD scenario interval".into());
+    }
+    Ok(RcsEvidence {
+        rows,
+        with_rcs,
+        matched,
+        debris_total,
+        debris_with_rcs: debris_d.len(),
+        payload_total,
+        payload_with_rcs: payload_d.len(),
+        debris_q: dq,
+        payload_median,
+        pair_lo: pair_q25,
+        pair_hi: pair_q75,
+        pair_count: pairs.len(),
+        hbd_scenario,
+        sigma_scenario,
+    })
 }
 
 fn build_profile(catalog: &[Sat]) -> Result<(Vec<ProfilePoint>, usize, usize), String> {
@@ -949,6 +1206,7 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let rcs_invalid_rejected = validate_rcs_parser_selfcheck()?;
     let (catalog, raw_count, files) = load_catalog()?;
     if catalog.is_empty() {
         return Err("no TLEs parsed".into());
@@ -1015,6 +1273,23 @@ fn run() -> Result<(), String> {
     }
     if cal_cy_lo < collapse_lo || cal_cy_hi > collapse_hi {
         return Err("calibrated scenario collapse bracket not tighter than declared envelope".into());
+    }
+
+    // Real object-size evidence from the pinned CelesTrak SATCAT RCS extract.
+    let (satcat, satcat_rows, satcat_with_rcs) = load_satcat_rcs()?;
+    let rcs = rcs_evidence(&catalog, &satcat, satcat_rows, satcat_with_rcs)?;
+    let (rcs_rho_lo, rcs_rho_hi, rcs_cy_lo, rcs_cy_hi) =
+        scenario_bracket(&prof, rcs.sigma_scenario, calibrated_yield, &n0, threshold)?;
+    if classify_rho(rcs_rho_lo, rcs_rho_hi) != "growth" {
+        return Err(format!(
+            "RCS size scenario not growth certified: [{rcs_rho_lo:.12}, {rcs_rho_hi:.12}]"
+        ));
+    }
+    if rcs_rho_lo < rho_lo || rcs_rho_hi > rho_hi {
+        return Err("RCS size scenario rho bracket not tighter than declared envelope".into());
+    }
+    if rcs_cy_lo < collapse_lo || rcs_cy_hi > collapse_hi {
+        return Err("RCS size scenario collapse bracket not tighter than declared envelope".into());
     }
 
     // Sanity check: a non-fragmenting (decaying) scenario must be certified as
@@ -1086,6 +1361,38 @@ fn run() -> Result<(), String> {
         println!("kessler_calibrated_rho_hi {cal_rho_hi:.12}");
         println!("kessler_calibrated_collapse_year_lo {cal_cy_lo}");
         println!("kessler_calibrated_collapse_year_hi {cal_cy_hi}");
+        println!("kessler_rcs_source data/catalog/satcat_rcs.csv");
+        println!("kessler_rcs_catalog_rows {}", rcs.rows);
+        println!("kessler_rcs_matched_objects {}", rcs.matched);
+        println!("kessler_rcs_coverage_objects {}", rcs.with_rcs);
+        println!("kessler_rcs_debris_total {}", rcs.debris_total);
+        println!("kessler_rcs_debris_with_rcs {}", rcs.debris_with_rcs);
+        println!("kessler_rcs_payload_total {}", rcs.payload_total);
+        println!("kessler_rcs_payload_with_rcs {}", rcs.payload_with_rcs);
+        println!(
+            "kessler_rcs_debris_d_eq_m {:.6} {:.6} {:.6} {:.6} {:.6}",
+            rcs.debris_q[0], rcs.debris_q[1], rcs.debris_q[2], rcs.debris_q[3], rcs.debris_q[4]
+        );
+        println!("kessler_rcs_payload_d_eq_median_m {:.6}", rcs.payload_median);
+        println!("kessler_rcs_pair_count {}", rcs.pair_count);
+        println!(
+            "kessler_rcs_pair_d_eq_iqr_m {:.9} {:.9}",
+            rcs.pair_lo, rcs.pair_hi
+        );
+        println!(
+            "kessler_rcs_hbd_scenario_m {:.9} {:.9}",
+            rcs.hbd_scenario.lo, rcs.hbd_scenario.hi
+        );
+        println!(
+            "kessler_rcs_sigma_scenario_m2 {:.12} {:.12}",
+            rcs.sigma_scenario.lo, rcs.sigma_scenario.hi
+        );
+        println!("kessler_rcs_invalid_rejected {rcs_invalid_rejected}");
+        println!("kessler_rcs_scenario_scope rcs_equivalent_area_diameter_debris_pair_iqr_not_physical_size_not_confidence_interval");
+        println!("kessler_rcs_scenario_rho_lo {rcs_rho_lo:.12}");
+        println!("kessler_rcs_scenario_rho_hi {rcs_rho_hi:.12}");
+        println!("kessler_rcs_scenario_collapse_year_lo {rcs_cy_lo}");
+        println!("kessler_rcs_scenario_collapse_year_hi {rcs_cy_hi}");
         for (year, lo, hi) in &checkpoints {
             println!("kessler_population_year {year} {lo:.6} {hi:.6}");
         }

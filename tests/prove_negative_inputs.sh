@@ -22,7 +22,7 @@ build_tool() {
     }
 }
 for t in certified_od kessler_equilibrium certified_avoidance catalog_shards \
-         hifi_orbit crash_model certified_fe certified_fmm malicious_screen; do
+         hifi_orbit crash_model certified_fe certified_fmm malicious_screen recorded_od; do
   build_tool "$t"
 done
 if [ -f "$ROOT/tools/certified_pc_screen.rs" ]; then
@@ -104,6 +104,13 @@ expect_fail kessler_master8_nan "$KW" "$TMP/bin/kessler_equilibrium"
 sed '5s/.*/200/' "$TMP/master8_ok.csv" > "$KW/data/catalog/master8_2026_gt10cm_density.csv"
 expect_fail kessler_master8_missing_field "$KW" "$TMP/bin/kessler_equilibrium"
 cp "$TMP/master8_ok.csv" "$KW/data/catalog/master8_2026_gt10cm_density.csv"
+
+cp "$KW/data/catalog/satcat_rcs.csv" "$TMP/satcat_rcs.ok"
+awk -F, 'BEGIN{OFS=","} NR==2{$3="NaN"} {print}' "$TMP/satcat_rcs.ok" > "$KW/data/catalog/satcat_rcs.csv"
+expect_fail kessler_satcat_rcs_nan "$KW" "$TMP/bin/kessler_equilibrium"
+rm -f "$KW/data/catalog/satcat_rcs.csv"
+expect_fail kessler_satcat_rcs_missing "$KW" "$TMP/bin/kessler_equilibrium"
+cp "$TMP/satcat_rcs.ok" "$KW/data/catalog/satcat_rcs.csv"
 
 cp "$KW/data/debris_catalog/tle_fengyun-1c-debris.txt" "$TMP/fy1c.ok"
 rm -f "$KW/data/debris_catalog/tle_fengyun-1c-debris.txt"
@@ -204,6 +211,14 @@ CRW2="$TMP/crash_no_catalog"
 mkdir -p "$CRW2/data/catalog"
 cp "$TMP/crash_master.ok" "$CRW2/data/catalog/master8_2026_gt10cm_density.csv"
 expect_fail crash_model_missing_catalog "$CRW2" "$TMP/bin/crash_model"
+
+# --------------------------------------------------------------- recorded_od
+RW="$TMP/recorded"
+mkdir -p "$RW"
+expect_fail recorded_od_missing_observation "$RW" "$TMP/bin/recorded_od" "$TMP/no-such.np2"
+cp "$ROOT/data/observations/gracefo1_20260513.np2" "$TMP/tampered.np2"
+printf 'x' >> "$TMP/tampered.np2"
+expect_fail recorded_od_tampered_observation "$RW" "$TMP/bin/recorded_od" "$TMP/tampered.np2"
 
 # ------------------------------------------- tools without external file input
 expect_builtin_negatives certified_fe "$TMP" "$TMP/bin/certified_fe" \

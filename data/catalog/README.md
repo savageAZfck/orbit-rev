@@ -45,3 +45,23 @@ density = real object count / shell volume; completeness = MASTER-8 density /
 raw density; calibrated shell flux = MASTER-8 density * mean real relative
 speed. The 2026 MASTER population includes about 11,300 active payloads and
 68,450 objects >10 cm (ESA report Section 2.4).
+
+## CelesTrak SATCAT RCS extract (`satcat_rcs.csv`)
+
+`satcat_rcs.csv` is a pinned filter of the public CelesTrak SATCAT CSV
+(`https://celestrak.org/pub/satcat.csv`), fetched 2026-12-27 UTC and restricted
+to the 14,577 unique NORAD catalog numbers in `data/catalog/` and
+`data/debris_catalog/`. Columns: `norad_cat_id,object_type,rcs_m2,apogee_km,perigee_km`.
+All 14,577 catalog objects are present. The `rcs_m2` field is the published
+radar cross-section in square metres (median RCS per CelesTrak/Space-Track
+format notes); blank means no published RCS. Coverage: 2,968 of 14,577 objects
+have RCS (2,608 of 2,681 debris objects, 360 of 11,896 payload objects).
+
+RCS is not a physical diameter: it depends on shape, material, orientation and
+radar wavelength. `tools/kessler_equilibrium.rs` reports RCS-equivalent area
+diameters `d_eq = 2*sqrt(RCS/pi)` as an evidence basis and uses the
+interquartile range of pairwise sums of measured debris `d_eq` values as an
+HBD scenario bracket. That scenario is not a confidence interval and not a
+measured physical size; the declared `[0.10, 0.40] m` HBD envelope remains the
+conservative main model because payload RCS coverage is sparse and the
+measured payload RCS values are much larger.

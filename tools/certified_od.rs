@@ -818,11 +818,11 @@ fn check_truth_in_observation_intervals(
 }
 
 // ------------------------------------------------- exact dyadic cross-check
-// Independent re-evaluation of the nonlinear observation map H(X) using the
-// shared 120-bit exact dyadic interval backend (tools/exact_dyadic.rs).  The
-// exact check covers the RK4 state propagation and the radar observation
-// chain over the whole initial box; the interval Jacobian, least-squares left
-// inverse and Krawczyk contraction arithmetic remain outward-rounded f64.
+// Independent re-evaluation of the nonlinear observation map H(X), its
+// interval Jacobian J(X), the sigma-weighted left inverse C, and the Krawczyk
+// operator/contraction using the shared 120-bit exact dyadic interval backend
+// (tools/exact_dyadic.rs).  The f64 interval path and its receipts remain; the
+// exact path independently certifies inclusion and contraction.
 fn dy_from_f64(x: f64) -> Dyadic {
     if x == 0.0 {
         return Dyadic::zero();
@@ -998,6 +998,427 @@ fn ex_h_value(xbox: &[Iv; NSTATE], epoch_unix: f64) -> Vec<exact_dyadic::Iv> {
 fn ex_contains(big: &exact_dyadic::Iv, small: &exact_dyadic::Iv) -> bool {
     small.lo.cmp_val(&big.lo) != std::cmp::Ordering::Less
         && small.hi.cmp_val(&big.hi) != std::cmp::Ordering::Greater
+}
+
+type ExIv = exact_dyadic::Iv;
+
+fn ex_zero() -> ExIv {
+    ExIv::zero()
+}
+fn ex_one_iv() -> ExIv {
+    ExIv::one()
+}
+fn ex_neg(a: &ExIv) -> ExIv {
+    ExIv::new(a.hi.neg_exact(), a.lo.neg_exact())
+}
+fn ex_div(a: &ExIv, b: &ExIv) -> ExIv {
+    if b.lo.signum() > 0 {
+        a.div_pos(b)
+    } else if b.hi.signum() < 0 {
+        let nb = ex_neg(b);
+        ex_neg(&a.div_pos(&nb))
+    } else {
+        panic!("exact interval division by interval containing zero");
+    }
+}
+fn ex_dy_mid(a: &ExIv) -> Dyadic {
+    a.lo.add_exact(&a.hi).scale_pow2(-1)
+}
+
+#[derive(Clone)]
+struct ExDual {
+    v: ExIv,
+    d: [ExIv; NSTATE],
+}
+
+impl ExDual {
+    fn constant_iv(v: ExIv) -> ExDual {
+        ExDual {
+            v,
+            d: std::array::from_fn(|_| ex_zero()),
+        }
+    }
+    fn variable(v: ExIv, j: usize) -> ExDual {
+        let mut d: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+        d[j] = ex_one_iv();
+        ExDual { v, d }
+    }
+    fn add(&self, b: &ExDual) -> ExDual {
+        let mut d: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+        for i in 0..NSTATE {
+            d[i] = self.d[i].add(&b.d[i]);
+        }
+        ExDual {
+            v: self.v.add(&b.v),
+            d,
+        }
+    }
+    fn sub(&self, b: &ExDual) -> ExDual {
+        let mut d: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+        for i in 0..NSTATE {
+            d[i] = self.d[i].sub(&b.d[i]);
+        }
+        ExDual {
+            v: self.v.sub(&b.v),
+            d,
+        }
+    }
+    fn mul(&self, b: &ExDual) -> ExDual {
+        let mut d: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+        for i in 0..NSTATE {
+            d[i] = self.d[i].mul(&b.v).add(&self.v.mul(&b.d[i]));
+        }
+        ExDual {
+            v: self.v.mul(&b.v),
+            d,
+        }
+    }
+    fn mul_iv(&self, c: &ExIv) -> ExDual {
+        self.mul(&ExDual::constant_iv(c.clone()))
+    }
+    fn div(&self, b: &ExDual) -> ExDual {
+        let den = b.v.mul(&b.v);
+        let mut d: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+        for i in 0..NSTATE {
+            let num = self.d[i].mul(&b.v).sub(&self.v.mul(&b.d[i]));
+            d[i] = ex_div(&num, &den);
+        }
+        ExDual {
+            v: ex_div(&self.v, &b.v),
+            d,
+        }
+    }
+    fn sqrt(&self) -> ExDual {
+        let s = ex_sqrt(&self.v);
+        let two_s = ExIv::from_i128(2).mul(&s);
+        let mut d: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+        for i in 0..NSTATE {
+            d[i] = ex_div(&self.d[i], &two_s);
+        }
+        ExDual { v: s, d }
+    }
+}
+
+fn ex_rk4_step_dual(y: &[ExDual; NSTATE], h: f64) -> [ExDual; NSTATE] {
+    fn deriv(y: &[ExDual; NSTATE]) -> [ExDual; NSTATE] {
+        let r2 = y[0]
+            .mul(&y[0])
+            .add(&y[1].mul(&y[1]))
+            .add(&y[2].mul(&y[2]));
+        let r = r2.sqrt();
+        let r3 = r2.mul(&r);
+        let inv_r3 = ExDual::constant_iv(ex_one_iv()).div(&r3);
+        let neg_mu = ExDual::constant_iv(ex_point(-MU));
+        let ax = neg_mu.mul(&y[0]).mul(&inv_r3);
+        let ay = neg_mu.mul(&y[1]).mul(&inv_r3);
+        let az = neg_mu.mul(&y[2]).mul(&inv_r3);
+        [
+            y[3].clone(),
+            y[4].clone(),
+            y[5].clone(),
+            ax,
+            ay,
+            az,
+        ]
+    }
+    let hiv = ex_point(h);
+    let half_h = ex_point(0.5 * h);
+    let k1 = deriv(y);
+    let y2: [ExDual; NSTATE] = std::array::from_fn(|i| y[i].add(&k1[i].mul_iv(&half_h)));
+    let k2 = deriv(&y2);
+    let y3: [ExDual; NSTATE] = std::array::from_fn(|i| y[i].add(&k2[i].mul_iv(&half_h)));
+    let k3 = deriv(&y3);
+    let y4: [ExDual; NSTATE] = std::array::from_fn(|i| y[i].add(&k3[i].mul_iv(&hiv)));
+    let k4 = deriv(&y4);
+    let six = ExIv::from_i128(6);
+    let h_over_6 = ex_div(&hiv, &six);
+    std::array::from_fn(|i| {
+        let s = k1[i]
+            .add(&k2[i].mul_iv(&ExIv::from_i128(2)))
+            .add(&k3[i].mul_iv(&ExIv::from_i128(2)))
+            .add(&k4[i]);
+        y[i].add(&s.mul_iv(&h_over_6))
+    })
+}
+
+fn ex_radar_dual(st: &[ExDual; NSTATE], site: &RadarSite) -> [ExDual; OBS_PER_TRACK] {
+    let ri: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.ri[i]));
+    let vi: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.vi[i]));
+    let ei: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.ei[i]));
+    let ni: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.ni[i]));
+    let mut rho: [ExDual; 3] = std::array::from_fn(|_| ExDual::constant_iv(ex_zero()));
+    let mut dv: [ExDual; 3] = std::array::from_fn(|_| ExDual::constant_iv(ex_zero()));
+    for i in 0..3 {
+        rho[i] = st[i].sub(&ExDual::constant_iv(ri[i].clone()));
+        dv[i] = st[3 + i].sub(&ExDual::constant_iv(vi[i].clone()));
+    }
+    let r2 = rho[0]
+        .mul(&rho[0])
+        .add(&rho[1].mul(&rho[1]))
+        .add(&rho[2].mul(&rho[2]));
+    let range = r2.sqrt();
+    let range_rate = rho[0]
+        .mul(&dv[0])
+        .add(&rho[1].mul(&dv[1]))
+        .add(&rho[2].mul(&dv[2]))
+        .div(&range);
+    let east = rho[0]
+        .mul_iv(&ei[0])
+        .add(&rho[1].mul_iv(&ei[1]))
+        .add(&rho[2].mul_iv(&ei[2]))
+        .div(&range);
+    let north = rho[0]
+        .mul_iv(&ni[0])
+        .add(&rho[1].mul_iv(&ni[1]))
+        .add(&rho[2].mul_iv(&ni[2]))
+        .div(&range);
+    [range, range_rate, east, north]
+}
+
+fn ex_propagate_dual(xbox: &[Iv; NSTATE]) -> Vec<[ExDual; NSTATE]> {
+    let mut y: [ExDual; NSTATE] =
+        std::array::from_fn(|i| ExDual::variable(ex_iv_from_f64_iv(xbox[i]), i));
+    let mut out = Vec::with_capacity(EPOCHS.len());
+    let mut t = 0.0f64;
+    for &target in EPOCHS.iter() {
+        let steps = ((target - t) / DT_S).round() as usize;
+        for _ in 0..steps {
+            y = ex_rk4_step_dual(&y, DT_S);
+        }
+        out.push(y.clone());
+        t = target;
+    }
+    out
+}
+
+fn ex_h_jacobian_dual(
+    xbox: &[Iv; NSTATE],
+    epoch_unix: f64,
+) -> (Vec<ExIv>, Vec<Vec<ExIv>>) {
+    let traj = ex_propagate_dual(xbox);
+    let mut h = Vec::with_capacity(NOBS);
+    let mut rows = Vec::with_capacity(NOBS);
+    for (k, &target) in EPOCHS.iter().enumerate() {
+        for s in 0..NSTATIONS {
+            if EPOCH_MASK[k] & (1u8 << s) == 0 {
+                continue;
+            }
+            let site = station_site(s, epoch_unix + target);
+            let obs = ex_radar_dual(&traj[k], &site);
+            for o in obs {
+                h.push(o.v);
+                rows.push(o.d.to_vec());
+            }
+        }
+    }
+    assert_eq!(h.len(), NOBS, "exact radar observation count");
+    assert_eq!(rows.len(), NOBS, "exact radar Jacobian row count");
+    (h, rows)
+}
+
+fn ex_matrix_inverse(a: &[Vec<ExIv>]) -> Result<Vec<Vec<ExIv>>, String> {
+    let n = a.len();
+    let mut aug: Vec<Vec<ExIv>> = vec![vec![ex_zero(); 2 * n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            aug[i][j] = a[i][j].clone();
+        }
+        aug[i][n + i] = ex_one_iv();
+    }
+    for col in 0..n {
+        let mut piv = col;
+        let mut best = aug[col][col].max_abs_dyadic().to_f64();
+        for row in (col + 1)..n {
+            let v = aug[row][col].max_abs_dyadic().to_f64();
+            if v > best {
+                best = v;
+                piv = row;
+            }
+        }
+        if !(best > 0.0 && best.is_finite()) {
+            return Err("singular exact normal matrix".into());
+        }
+        aug.swap(col, piv);
+        let pv = aug[col][col].clone();
+        if !(pv.lo.signum() > 0 || pv.hi.signum() < 0) {
+            return Err("exact matrix pivot interval contains zero".into());
+        }
+        for j in 0..2 * n {
+            let cell = aug[col][j].clone();
+            aug[col][j] = ex_div(&cell, &pv);
+        }
+        for row in 0..n {
+            if row == col {
+                continue;
+            }
+            let f = aug[row][col].clone();
+            if f.lo.is_zero() && f.hi.is_zero() {
+                continue;
+            }
+            for j in 0..2 * n {
+                let prod = f.mul(&aug[col][j]);
+                aug[row][j] = aug[row][j].sub(&prod);
+            }
+        }
+    }
+    let mut inv = vec![vec![ex_zero(); n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            inv[i][j] = aug[i][n + j].clone();
+        }
+    }
+    Ok(inv)
+}
+
+struct ExKResult {
+    contraction_upper: Dyadic,
+    inclusion: bool,
+    truth_in_box: bool,
+    left_inverse_ok: bool,
+    residual_upper: Dyadic,
+    c_width_upper: Dyadic,
+}
+
+fn ex_krawczyk(
+    m: &[f64; NSTATE],
+    xbox: &[Iv; NSTATE],
+    y: &[Iv],
+    epoch_unix: f64,
+) -> Result<ExKResult, String> {
+    let (hm, jm) = ex_h_jacobian_dual(&point_interval_array(m), epoch_unix);
+    let (h_box, jx) = ex_h_jacobian_dual(xbox, epoch_unix);
+    let _ = h_box;
+
+    // Exact sigma-weighted midpoint Jacobian and exact interval left inverse.
+    let mut jw_point: Vec<Vec<ExIv>> = Vec::with_capacity(NOBS);
+    for k in 0..NOBS {
+        let w = dy_from_f64(obs_weight(k));
+        let mut row = Vec::with_capacity(NSTATE);
+        for j in 0..NSTATE {
+            let mid = ex_dy_mid(&jm[k][j]);
+            row.push(ExIv::point(mid.mul_exact(&w)));
+        }
+        jw_point.push(row);
+    }
+    let mut gram = vec![vec![ex_zero(); NSTATE]; NSTATE];
+    for i in 0..NSTATE {
+        for l in 0..NSTATE {
+            let mut s = ex_zero();
+            for k in 0..NOBS {
+                s = s.add(&jw_point[k][i].mul(&jw_point[k][l]));
+            }
+            gram[i][l] = s;
+        }
+    }
+    let inv = ex_matrix_inverse(&gram)?;
+    let mut c: Vec<Vec<ExIv>> = vec![vec![ex_zero(); NOBS]; NSTATE];
+    for i in 0..NSTATE {
+        for k in 0..NOBS {
+            let mut s = ex_zero();
+            for l in 0..NSTATE {
+                s = s.add(&inv[i][l].mul(&jw_point[k][l]));
+            }
+            c[i][k] = s;
+        }
+    }
+    // Verify C * J(m)_mid contains the identity exactly.
+    let mut left_inverse_ok = true;
+    let mut residual_upper = Dyadic::zero();
+    for i in 0..NSTATE {
+        for j in 0..NSTATE {
+            let mut s = ex_zero();
+            for k in 0..NOBS {
+                s = s.add(&c[i][k].mul(&jw_point[k][j]));
+            }
+            let target = if i == j { ex_one_iv() } else { ex_zero() };
+            let r = s.sub(&target);
+            if !r.contains_point(&Dyadic::zero()) {
+                left_inverse_ok = false;
+            }
+            let mabs = r.max_abs_dyadic();
+            if mabs.cmp_val(&residual_upper) == std::cmp::Ordering::Greater {
+                residual_upper = mabs;
+            }
+        }
+    }
+    let mut c_width_upper = Dyadic::zero();
+    for i in 0..NSTATE {
+        for k in 0..NOBS {
+            let wd = c[i][k].width_upper();
+            if wd.cmp_val(&c_width_upper) == std::cmp::Ordering::Greater {
+                c_width_upper = wd;
+            }
+        }
+    }
+
+    let yex: Vec<ExIv> = (0..NOBS).map(|k| ex_iv_from_f64_iv(y[k])).collect();
+    let mut res_w: Vec<ExIv> = Vec::with_capacity(NOBS);
+    for k in 0..NOBS {
+        let w = ex_point(obs_weight(k));
+        res_w.push(hm[k].sub(&yex[k]).mul(&w));
+    }
+    // M = I - C * (J(X) weighted by sigma).
+    let mut mm = vec![vec![ex_zero(); NSTATE]; NSTATE];
+    for i in 0..NSTATE {
+        for j in 0..NSTATE {
+            let mut s = if i == j { ex_one_iv() } else { ex_zero() };
+            for k in 0..NOBS {
+                let jw = jx[k][j].mul(&ex_point(obs_weight(k)));
+                s = s.sub(&c[i][k].mul(&jw));
+            }
+            mm[i][j] = s;
+        }
+    }
+    let mex: [Dyadic; NSTATE] = std::array::from_fn(|i| dy_from_f64(m[i]));
+    let xex: [ExIv; NSTATE] = std::array::from_fn(|i| ex_iv_from_f64_iv(xbox[i]));
+    let mut k_box: [ExIv; NSTATE] = std::array::from_fn(|_| ex_zero());
+    for i in 0..NSTATE {
+        let mut center = ExIv::point(mex[i].clone());
+        for k in 0..NOBS {
+            center = center.sub(&c[i][k].mul(&res_w[k]));
+        }
+        let mut acc = center;
+        for j in 0..NSTATE {
+            let dx = xex[j].sub(&ExIv::point(mex[j].clone()));
+            acc = acc.add(&mm[i][j].mul(&dx));
+        }
+        k_box[i] = acc;
+    }
+    let radii: [Dyadic; NSTATE] = std::array::from_fn(|j| {
+        xex[j].hi.sub_exact(&xex[j].lo).scale_pow2(-1)
+    });
+    let mut contraction_upper = Dyadic::zero();
+    for i in 0..NSTATE {
+        let mut row_sum = ex_zero();
+        for j in 0..NSTATE {
+            let ratio = ex_div(&ExIv::point(radii[j].clone()), &ExIv::point(radii[i].clone()));
+            let mabs = ExIv::point(mm[i][j].max_abs_dyadic());
+            row_sum = row_sum.add(&mabs.mul(&ratio));
+        }
+        if row_sum.hi.cmp_val(&contraction_upper) == std::cmp::Ordering::Greater {
+            contraction_upper = row_sum.hi;
+        }
+    }
+    let mut inclusion = true;
+    let mut truth_in_box = true;
+    for i in 0..NSTATE {
+        if !(k_box[i].lo.cmp_val(&xex[i].lo) == std::cmp::Ordering::Greater
+            && k_box[i].hi.cmp_val(&xex[i].hi) == std::cmp::Ordering::Less)
+        {
+            inclusion = false;
+        }
+        if !k_box[i].contains_point(&mex[i]) {
+            truth_in_box = false;
+        }
+    }
+    Ok(ExKResult {
+        contraction_upper,
+        inclusion,
+        truth_in_box,
+        left_inverse_ok,
+        residual_upper,
+        c_width_upper,
+    })
 }
 
 fn main() {
@@ -1203,6 +1624,19 @@ fn main() {
         ex_h_truth[k].lo.cmp_val(&dy_from_f64(y[k].lo)) != std::cmp::Ordering::Less
             && ex_h_truth[k].hi.cmp_val(&dy_from_f64(y[k].hi)) != std::cmp::Ordering::Greater
     });
+    // Exact Krawczyk contraction/inclusion: exact interval AD yields J(X) and
+    // J(m), exact interval left inverse C, exact M and K operator arithmetic,
+    // and an exact dyadic contraction bound.
+    let ex_kr = match ex_krawczyk(&m, &xbox, &y, epoch_unix) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("certified_od: exact Krawczyk failed: {e}");
+            std::process::exit(1);
+        }
+    };
+    let exact_contraction_lt_one = ex_kr.contraction_upper.signum() > 0
+        && ex_kr.contraction_upper.cmp_val(&Dyadic::from_i128(1)) == std::cmp::Ordering::Less;
+    let exact_contraction_upper_str = ex_kr.contraction_upper.to_sci(Round::Up);
 
     println!("certified_od_model interval_krawczyk_two_body_rk4_radar_geometry");
     println!("certified_od_measurement high_fidelity_orekit_reference_bounded_noise_plus_model_error_interval_box");
@@ -1234,9 +1668,16 @@ fn main() {
     println!("certified_od_rk4_truncation_obs_max {:.12e}", rk4_trunc_obs_max);
     println!("certified_od_model_error_applied 1");
     println!("certified_od_exact_backend 120bit_dyadic_outward");
-    println!("certified_od_exact_scope rk4_state_and_radar_observation_map_over_box");
+    println!("certified_od_exact_scope rk4_state_observation_jacobian_left_inverse_krawczyk_contraction");
     println!("certified_od_exact_h_contained_in_f64 {}", if exact_h_contained_in_f64 { 1 } else { 0 });
     println!("certified_od_exact_truth_image_in_y {}", if exact_truth_in_y { 1 } else { 0 });
+    println!("certified_od_exact_contraction_upper {}", exact_contraction_upper_str);
+    println!("certified_od_exact_contraction_lt_one {}", if exact_contraction_lt_one { 1 } else { 0 });
+    println!("certified_od_exact_left_inverse_verified {}", if ex_kr.left_inverse_ok { 1 } else { 0 });
+    println!("certified_od_exact_left_inverse_residual_upper {}", ex_kr.residual_upper.to_sci(Round::Up));
+    println!("certified_od_exact_left_inverse_c_width_upper {}", ex_kr.c_width_upper.to_sci(Round::Up));
+    println!("certified_od_exact_krawczyk_inclusion {}", if ex_kr.inclusion { 1 } else { 0 });
+    println!("certified_od_exact_truth_in_box {}", if ex_kr.truth_in_box { 1 } else { 0 });
     println!("certified_od_satellite {name}");
     println!("certified_od_norad {norad}");
     println!("certified_od_state_dim 6");
@@ -1287,7 +1728,11 @@ fn main() {
         && quantized_in_box
         && inconsistent_rejected
         && exact_h_contained_in_f64
-        && exact_truth_in_y;
+        && exact_truth_in_y
+        && ex_kr.inclusion
+        && ex_kr.truth_in_box
+        && ex_kr.left_inverse_ok
+        && exact_contraction_lt_one;
     if ok {
         println!("certified_od_result ok");
     } else {

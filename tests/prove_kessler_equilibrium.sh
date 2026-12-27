@@ -78,5 +78,34 @@ sig_lo="$(awk '/^kessler_sigma_interval_m2 /{print $2}' "$log")"
 sig_hi="$(awk '/^kessler_sigma_interval_m2 /{print $3}' "$log")"
 awk -v lo="$sig_lo" -v hi="$sig_hi" 'BEGIN{exit !(lo > 0 && lo <= hi)}' \
   || fail "cross-section interval invalid: [$sig_lo, $sig_hi]"
-echo "PASS validated Kessler equilibrium: 14,577 real catalog objects, 72 MASTER-8 shells, rho=[$rho_lo,$rho_hi] (growth certified, exact-dyadic cross-checked), collapse years in [$cy_lo,$cy_hi] (fixed-endpoint powers), calibrated observed-event bracket rho=[$cal_lo,$cal_hi] collapse=[$cal_cy_lo,$cal_cy_hi], 8 multi-year population checkpoints, decay sanity rho_hi=$d_hi, perturbed straddle [$q_lo,$q_hi] rejected"
+# Real object-size (CelesTrak SATCAT RCS) evidence receipts.
+val_str() { awk -v k="$1" '$1 == k {print $2; exit}' "$log"; }
+assert_line "$log" "kessler_rcs_source data/catalog/satcat_rcs.csv"
+[ "$(val_str kessler_rcs_catalog_rows)" = 14577 ] || fail "RCS CSV catalog rows != 14577"
+[ "$(val_str kessler_rcs_matched_objects)" = 14577 ] || fail "RCS matched objects != 14577"
+[ "$(val_str kessler_rcs_coverage_objects)" = 2968 ] || fail "RCS coverage objects != 2968"
+[ "$(val_str kessler_rcs_debris_total)" = 2681 ] || fail "RCS debris total != 2681"
+[ "$(val_str kessler_rcs_debris_with_rcs)" = 2608 ] || fail "RCS debris with RCS != 2608"
+[ "$(val_str kessler_rcs_payload_total)" = 11896 ] || fail "RCS payload total != 11896"
+[ "$(val_str kessler_rcs_payload_with_rcs)" = 360 ] || fail "RCS payload with RCS != 360"
+assert_line "$log" "kessler_rcs_scenario_scope rcs_equivalent_area_diameter_debris_pair_iqr_not_physical_size_not_confidence_interval"
+rcs_inv="$(val_str kessler_rcs_invalid_rejected)"
+[ "$rcs_inv" = 6 ] || fail "RCS invalid fixture rejection count != 6: $rcs_inv"
+hbd_lo="$(awk '/^kessler_rcs_hbd_scenario_m /{print $2}' "$log")"
+hbd_hi="$(awk '/^kessler_rcs_hbd_scenario_m /{print $3}' "$log")"
+awk -v lo="$hbd_lo" -v hi="$hbd_hi" 'BEGIN{exit !(lo > 0.10 && hi > lo && hi < 0.40)}' \
+  || fail "RCS HBD scenario not inside declared (0.10,0.40) envelope: [$hbd_lo, $hbd_hi]"
+rsig_lo="$(awk '/^kessler_rcs_sigma_scenario_m2 /{print $2}' "$log")"
+rsig_hi="$(awk '/^kessler_rcs_sigma_scenario_m2 /{print $3}' "$log")"
+awk -v lo="$rsig_lo" -v hi="$rsig_hi" 'BEGIN{exit !(lo > 0 && lo <= hi)}' \
+  || fail "RCS scenario sigma invalid: [$rsig_lo, $rsig_hi]"
+rcs_lo="$(val_str kessler_rcs_scenario_rho_lo)"
+rcs_hi="$(val_str kessler_rcs_scenario_rho_hi)"
+awk -v lo="$rcs_lo" -v hi="$rcs_hi" -v rlo="$rho_lo" -v rhi="$rho_hi" 'BEGIN{exit !(lo > 1.0 && lo <= hi && hi <= rhi && lo >= rlo)}' \
+  || fail "RCS scenario rho invalid/not tighter: [$rcs_lo, $rcs_hi]"
+rcs_cy_lo="$(val_str kessler_rcs_scenario_collapse_year_lo)"
+rcs_cy_hi="$(val_str kessler_rcs_scenario_collapse_year_hi)"
+awk -v flo="$rcs_cy_lo" -v fhi="$rcs_cy_hi" -v mlo="$cy_lo" -v mhi="$cy_hi" 'BEGIN{exit !(flo >= mlo && fhi <= mhi && flo <= fhi)}' \
+  || fail "RCS scenario collapse bracket invalid/not tighter: [$rcs_cy_lo, $rcs_cy_hi]"
+echo "PASS validated Kessler equilibrium: 14,577 real catalog objects, 72 MASTER-8 shells, rho=[$rho_lo,$rho_hi] (growth certified, exact-dyadic cross-checked), collapse years in [$cy_lo,$cy_hi] (fixed-endpoint powers), calibrated observed-event bracket rho=[$cal_lo,$cal_hi] collapse=[$cal_cy_lo,$cal_cy_hi], RCS size scenario 2,968 measured objects HBD=[$hbd_lo,$hbd_hi] m rho=[$rcs_lo,$rcs_hi] collapse=[$rcs_cy_lo,$rcs_cy_hi] years (not physical size/confidence), 8 multi-year population checkpoints, decay sanity rho_hi=$d_hi, perturbed straddle [$q_lo,$q_hi] rejected"
 echo "== prove_kessler_equilibrium PASS =="

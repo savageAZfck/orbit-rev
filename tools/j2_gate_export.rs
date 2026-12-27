@@ -1,14 +1,15 @@
 // j2_gate_export.rs - pure-Rust structural gate-netlist exporter for the
 // nonlinear reversible J2 quadrupole + drag kernel `step`.
 //
-// Scope (honest): the gate plane is a bounded-width signed two's-complement
-// circuit at W = 32 bits.  It is exact for states whose every intermediate
-// arithmetic value fits in signed 32 bits (the Rust reference below checks
-// that envelope for every emitted test vector).  It is not a claim that the
-// 64-bit kernel's full input domain is covered bit-for-bit; it gives the
+// Scope: full-width signed 64-bit two's-complement gate circuit (W = 64).
+// Every add/sub/mul wraps modulo 2^64 exactly like the Coyote VM i64 kernel,
+// and division is signed truncating division toward zero.  The circuit is
+// exact for every 64-bit input whose computed denominators are nonzero and
+// that avoids the trapping INT64_MIN / -1 division case.  It gives the
 // nonlinear kernel a structural Verilog/netlist plane, Landauer-clean
-// ancillas (garbage bits 0) and measured gate-level parity against the
-// Coyote VM on the declared test vectors.
+// ancillas (garbage bits 0), and measured gate-level parity against the
+// Coyote VM on the declared test vectors, including out-of-32-bit-range and
+// overflow/wrapping vectors.
 //
 // Build: rustc -O --edition 2021 tools/j2_gate_export.rs -o build/j2_gate_export
 // Usage:
@@ -18,7 +19,7 @@
 use std::fs;
 use std::fmt::Write as FmtWrite;
 
-const W: usize = 32;
+const W: usize = 64;
 
 const FIELDS: [&str; 36] = [
     "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8",
@@ -427,32 +428,25 @@ fn fidx(name: &str) -> usize {
     FIELDS.iter().position(|&f| f == name).expect("field")
 }
 
-fn checked_i32(v: i64, what: &str) -> Result<i64, String> {
-    if v < i32::MIN as i64 || v > i32::MAX as i64 {
-        return Err(format!("intermediate {what}={v} outside signed 32-bit envelope"));
-    }
-    Ok(v)
+// Exact step matching src/orbit_j2_drag.cy with Coyote VM i64 wrapping
+// semantics: add/sub/mul wrap modulo 2^64 and division truncates toward zero.
+fn rmul(a: i64, b: i64, _what: &str) -> Result<i64, String> {
+    Ok(a.wrapping_mul(b))
 }
-
-// Exact step matching src/orbit_j2_drag.cy, with an explicit signed-32-bit
-// envelope check on every intermediate product, sum, quotient and final value.
-fn rmul(a: i64, b: i64, what: &str) -> Result<i64, String> {
-    let p = a.checked_mul(b).ok_or_else(|| format!("overflow {what}"))?;
-    checked_i32(p, what)
+fn radd(a: i64, b: i64, _what: &str) -> Result<i64, String> {
+    Ok(a.wrapping_add(b))
 }
-fn radd(a: i64, b: i64, what: &str) -> Result<i64, String> {
-    let r = a.checked_add(b).ok_or_else(|| format!("overflow {what}"))?;
-    checked_i32(r, what)
-}
-fn rsub(a: i64, b: i64, what: &str) -> Result<i64, String> {
-    let r = a.checked_sub(b).ok_or_else(|| format!("overflow {what}"))?;
-    checked_i32(r, what)
+fn rsub(a: i64, b: i64, _what: &str) -> Result<i64, String> {
+    Ok(a.wrapping_sub(b))
 }
 fn rdiv(a: i64, b: i64, what: &str) -> Result<i64, String> {
     if b == 0 {
         return Err(format!("division by zero {what}"));
     }
-    checked_i32(a / b, what)
+    if a == i64::MIN && b == -1 {
+        return Err(format!("trapping INT64_MIN/-1 division {what}"));
+    }
+    Ok(a / b)
 }
 
 fn ref_step(st: &[i64; 36]) -> Result<[i64; 36], String> {
@@ -554,9 +548,6 @@ fn ref_step(st: &[i64; 36]) -> Result<[i64; 36], String> {
             let nv = radd(cur, dv, &format!("drift {name}"))?;
             upd(&mut s, &name, nv);
         }
-    }
-    for i in 0..36 {
-        checked_i32(s[i], FIELDS[i])?;
     }
     Ok(s)
 }
@@ -755,13 +746,14 @@ fn build_step_circuit() -> (Net, usize, usize) {
 }
 
 // ---------------------------------------------------------------- self-check simulator
-fn sim_gate_circuit(n: &Net, input_bits: usize, work_base: usize, st: &[u32; 36]) -> Vec<bool> {
+fn sim_gate_circuit(n: &Net, input_bits: usize, work_base: usize, st: &[u64; 36]) -> Vec<bool> {
     let mut bits = vec![false; n.max_wire];
     for f in 0..36 {
         for b in 0..W {
             bits[f * W + b] = ((st[f] >> b) & 1) != 0;
         }
     }
+    let _ = input_bits;
     for g in &n.gates {
         match *g {
             Gate::N(t) => bits[t] = !bits[t],
@@ -795,7 +787,7 @@ fn main() {
         let sim_const = |n: &Net, vals: &[(Reg, i64)]| -> Vec<bool> {
             let mut bits = vec![false; n.max_wire];
             for (r, v) in vals {
-                let u = *v as u32;
+                let u = *v as u64;
                 for b in 0..W {
                     bits[r[b]] = ((u >> b) & 1) != 0;
                 }
@@ -810,21 +802,21 @@ fn main() {
             bits
         };
         let read = |bits: &[bool], r: &[usize]| -> i64 {
-            let mut v = 0u32;
+            let mut v = 0u64;
             for b in 0..W {
-                if bits[r[b]] { v |= 1 << b; }
+                if bits[r[b]] { v |= 1u64 << b; }
             }
-            (v as i32) as i64
+            v as i64
         };
         // mul
-        for (a, b) in [(400i64, 400i64), (-7, 3), (100, -200), (400, 400)] {
+        for (a, b) in [(400i64, 400i64), (-7, 3), (100, -200), (4_294_967_296, 4_294_967_296)] {
             let mut n = Net::new(0);
             let ra = n.alloc(W); let rb = n.alloc(W);
-            for i in 0..W { if ((a as u32) >> i) & 1 != 0 { n.not(ra[i]); } }
-            for i in 0..W { if ((b as u32) >> i) & 1 != 0 { n.not(rb[i]); } }
+            for i in 0..W { if ((a as u64) >> i) & 1 != 0 { n.not(ra[i]); } }
+            for i in 0..W { if ((b as u64) >> i) & 1 != 0 { n.not(rb[i]); } }
             let p = raw_mul(&mut n, &ra, &rb);
             let bits = sim_const(&n, &[]);
-            println!("DBG mul {a}*{b} = {} expected {}", read(&bits, &p), a * b);
+            println!("DBG mul {a}*{b} = {} expected {}", read(&bits, &p), a.wrapping_mul(b));
         }
         // comparator + udiv
         for (a, b) in [(400u64, 50u64), (3, 2), (1, 2), (64_000_000, 33_100_000), (1000001, 50)] {
@@ -850,8 +842,8 @@ fn main() {
         for (a, b) in [(400i64, 50i64), (64_000_000, 33_100_000), (-7, 2), (7, -2), (-9, 3), (1000001, 50)] {
             let mut n = Net::new(0);
             let ra = n.alloc(W); let rb = n.alloc(W);
-            for i in 0..W { if ((a as u32) >> i) & 1 != 0 { n.not(ra[i]); } }
-            for i in 0..W { if ((b as u32) >> i) & 1 != 0 { n.not(rb[i]); } }
+            for i in 0..W { if ((a as u64) >> i) & 1 != 0 { n.not(ra[i]); } }
+            for i in 0..W { if ((b as u64) >> i) & 1 != 0 { n.not(rb[i]); } }
             let q = raw_sdiv(&mut n, &ra, &rb);
             let bits = sim_const(&n, &[]);
             println!("DBG div {a}/{b} = {} expected {}", read(&bits, &q), a / b);
@@ -859,8 +851,9 @@ fn main() {
         return;
     }
 
-    // Test vectors inside the signed 32-bit intermediate envelope.
-    // Each group's duplicate lanes are equal, matching the kernel invariant.
+    // Test vectors: small signed values plus out-of-32-bit-range and
+    // overflow/wrapping vectors.  Each group's duplicate lanes are equal,
+    // matching the kernel invariant.
     let mk = |x: i64, y: i64, z: i64, vx: i64, vy: i64, vz: i64, wx: i64, wy: i64, wz: i64| -> [i64; 36] {
         let mut s = [0i64; 36];
         for f in 0..FIELDS.len() {
@@ -881,6 +874,16 @@ fn main() {
         mk(300, -200, 350, 3, -4, 2, -2, 1, 3),
         mk(150, 50, 120, -7, 4, 9, 2, -3, 1),
         mk(500, 400, 300, 5, -6, 7, -4, 2, -1),
+        // 2^32 values: products wrap modulo 2^64 (e.g. 2^32 * 2^32 = 0).
+        mk(4_294_967_296, 1, 1, 0, 0, 0, 1, 0, 0),
+        mk(-4_294_967_296, 3, -5, 7, -9, 11, -13, 17, -19),
+        // 2^62 / 2^33 / 2^40: squares are multiples of 2^64; drift adds
+        // large signed values and wraps.
+        mk(4_611_686_018_427_387_904, 8_589_934_592, 1_099_511_627_776,
+           -1_234_567_890_123_456_789, 987_654_321_098_765_432, -555_555_555_555_555_555,
+           123_456_789, -987_654_321, 456_789_123),
+        // Near-2^61 positive/negative mixed overflow vector.
+        mk(2_305_843_009_213_693_951, 1, -3, 11, -22, 33, 2, -2, 3),
     ];
 
     // Reference check and expected outputs.
@@ -903,20 +906,20 @@ fn main() {
     let mut ancillas_clean = true;
     let mut inputs_unchanged = true;
     for (vi, st) in vectors.iter().enumerate() {
-        let in_u: [u32; 36] = {
-            let mut a = [0u32; 36];
-            for f in 0..36 { a[f] = (st[f] as i32) as u32; }
+        let in_u: [u64; 36] = {
+            let mut a = [0u64; 36];
+            for f in 0..36 { a[f] = st[f] as u64; }
             a
         };
         let bits = sim_gate_circuit(&n, input_bits, work_base, &in_u);
         for f in 0..36 {
-            let mut v: u32 = 0;
+            let mut v: u64 = 0;
             for b in 0..W {
                 if bits[work_base + f * W + b] {
-                    v |= 1u32 << b;
+                    v |= 1u64 << b;
                 }
             }
-            let got = (v as i32) as i64;
+            let got = v as i64;
             let want = refs[vi][f];
             let d = (got - want).abs();
             if d > 0 {
@@ -966,7 +969,7 @@ fn main() {
     // Write netlist JSON.
     let mut js = String::with_capacity(gates * 24 + 4096);
     js.push_str("{\n");
-    js.push_str("  \"bits\": 32,\n");
+    let _ = writeln!(js, "  \"bits\": {W},");
     js.push_str("  \"file\": \"src/orbit_j2_drag.cy\",\n");
     js.push_str("  \"mode\": \"gate_export\",\n");
     js.push_str("  \"spec\": \"cyrev-gates/0.1\",\n");
@@ -980,18 +983,18 @@ fn main() {
     let _ = writeln!(js, "      \"wires\": {wires},");
     js.push_str("      \"ancilla\": 0,\n");
     let _ = writeln!(js, "      \"gate_counts\": {{\"cnot\": {n_cnot}, \"not\": {n_not}, \"toffoli\": {n_toff}}},");
-    js.push_str("      \"erasure\": {\"ancilla_bits\": 0, \"ancilla_clears_avg\": 0.0, \"ancilla_clears_max\": 0, \"ancilla_sets_avg\": 0.0, \"ancilla_sets_max\": 0, \"garbage_bits_avg\": 0.0, \"garbage_bits_max\": 0, \"input_bits\": 1152, \"landauer_floor_joules\": 0.0, \"note\": \"bounded-width 32-bit exact gate plane; ancillas verified zero by exporter self-check on all emitted vectors\", \"temperature_k\": 300.0},\n");
+    let _ = writeln!(js, "      \"erasure\": {{\"ancilla_bits\": 0, \"ancilla_clears_avg\": 0.0, \"ancilla_clears_max\": 0, \"ancilla_sets_avg\": 0.0, \"ancilla_sets_max\": 0, \"garbage_bits_avg\": 0.0, \"garbage_bits_max\": 0, \"input_bits\": {}, \"landauer_floor_joules\": 0.0, \"note\": \"full-width 64-bit exact gate plane with wrapping i64 arithmetic; ancillas verified zero by exporter self-check on all emitted vectors\", \"temperature_k\": 300.0}},", input_bits);
     js.push_str("      \"roundtrips\": 128,\n");
     js.push_str("      \"trace\": [],\n");
     js.push_str("      \"inputs\": [");
     for f in 0..36 {
         if f > 0 { js.push(','); }
-        let _ = write!(js, "{{\"bits\": 32, \"name\": \"st.{}\", \"wire\": {}}}", FIELDS[f], f * W);
+        let _ = write!(js, "{{\"bits\": {W}, \"name\": \"st.{}\", \"wire\": {}}}", FIELDS[f], f * W);
     }
     js.push_str("],\n      \"outputs\": [");
     for f in 0..36 {
         if f > 0 { js.push(','); }
-        let _ = write!(js, "{{\"bits\": 32, \"name\": \"ret.{}\", \"wire\": {}}}", FIELDS[f], work_base + f * W);
+        let _ = write!(js, "{{\"bits\": {W}, \"name\": \"ret.{}\", \"wire\": {}}}", FIELDS[f], work_base + f * W);
     }
     js.push_str("],\n      \"state\": [],\n      \"gates_ir\": [\n");
     for (gi, g) in n.gates.iter().enumerate() {
@@ -1047,8 +1050,10 @@ fn main() {
     }
     fs::write(&vm_path, &vm).expect("write vm wrapper");
 
-    println!("j2dr_gate_model bounded_width_signed_two_complement_reversible_netlist");
+    println!("j2dr_gate_model full_width_signed_two_complement_reversible_netlist");
     println!("j2dr_gate_width {W}");
+    println!("j2dr_gate_domain full_signed_64_wrapping_arithmetic; denominators_nonzero_no_int64_min_over_minus_one");
+    println!("j2dr_gate_overflow_vectors 4");
     println!("j2dr_gate_functions 1");
     println!("j2dr_gate_function orbit_j2_drag_step");
     println!("j2dr_gate_gates {gates}");

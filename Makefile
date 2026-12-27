@@ -11,7 +11,7 @@ endif
         prove_demo prove_demo_hq prove_quantization_bounds prove_operational \
         prove_certified_fe prove_certified_od prove_certified_fmm prove_kessler_equilibrium \
         prove_certified_avoidance prove_orbit_j2_drag prove_malicious_screen prove_catalog_shards \
-        prove_exact_dyadic prove_certified_pc_screen prove_negative_inputs check_receipts \
+        prove_exact_dyadic prove_certified_pc_screen prove_recorded_od prove_negative_inputs check_receipts \
         build_ops audit_bundle verify_audit clean
 
 all: prove
@@ -126,6 +126,9 @@ prove_exact_dyadic: build
 prove_certified_pc_screen: build_ops
 	bash tests/prove_certified_pc_screen.sh
 
+prove_recorded_od: build_ops
+	bash tests/prove_recorded_od.sh
+
 prove_negative_inputs: build_ops
 	bash tests/prove_negative_inputs.sh
 
@@ -133,7 +136,7 @@ check_receipts:
 	bash tests/gen_doc_receipts.sh
 	bash tests/check_receipts.sh
 
-prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_quantization_bounds prove_operational prove_certified_fe prove_certified_od prove_certified_fmm prove_kessler_equilibrium prove_certified_avoidance prove_orbit_j2_drag prove_malicious_screen prove_catalog_shards prove_exact_dyadic prove_certified_pc_screen prove_negative_inputs prove_demo_hq prove_demo
+prove: prove_orbit prove_debris_rewind prove_orbit_revtrain prove_enc_conjunction prove_constellation_mesh prove_ane_latency prove_verilog prove_quantization_bounds prove_operational prove_certified_fe prove_certified_od prove_certified_fmm prove_kessler_equilibrium prove_certified_avoidance prove_orbit_j2_drag prove_malicious_screen prove_catalog_shards prove_exact_dyadic prove_certified_pc_screen prove_recorded_od prove_negative_inputs prove_demo_hq prove_demo
 	@echo "ALL ORBIT-REV HARNESSES PASS"
 
 clean:

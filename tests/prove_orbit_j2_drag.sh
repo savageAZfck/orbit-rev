@@ -30,8 +30,8 @@ assert_line "$log" "j2dr_uncall_rewind 1"
 assert_line "$log" "j2dr_result ok"
 
 # ---- structural gate plane for the nonlinear kernel ----
-# Bounded-width (32-bit signed two's-complement) exact gate netlist exported
-# in pure Rust; verified by the repo's Verilog simulator and the Coyote VM.
+# Full-width (64-bit signed two's-complement) exact gate netlist exported in
+# pure Rust; verified by the repo's Verilog simulator and the Coyote VM.
 export GATE_EXPORT="${GATE_EXPORT:-$ROOT/build/j2_gate_export}"
 rustc -O --edition 2021 "$ROOT/tools/j2_gate_export.rs" -o "$GATE_EXPORT" > "$ART/logs/j2_gate_build.log" 2>&1 || { cat "$ART/logs/j2_gate_build.log" >&2; fail "j2_gate_export build failed"; }
 GATE_NET="$ART/verilog/orbit_j2_drag_gate.net.json"
@@ -41,8 +41,10 @@ GATE_VM="$ART/logs/orbit_j2_drag_gate_vm.cy"
 GATE_LOG="$ART/logs/orbit_j2_drag_gate_export.log"
 mkdir -p "$ART/verilog" "$ART/logs" "$ROOT/examples"
 "$GATE_EXPORT" --net "$GATE_NET" --vectors "$GATE_VEC" --vm "$GATE_VM" --src "$SRC" > "$GATE_LOG" 2>&1 || { cat "$GATE_LOG" >&2; fail "j2_gate_export failed"; }
-assert_line "$GATE_LOG" "j2dr_gate_model bounded_width_signed_two_complement_reversible_netlist"
-assert_line "$GATE_LOG" "j2dr_gate_width 32"
+assert_line "$GATE_LOG" "j2dr_gate_model full_width_signed_two_complement_reversible_netlist"
+assert_line "$GATE_LOG" "j2dr_gate_width 64"
+assert_line "$GATE_LOG" "j2dr_gate_domain full_signed_64_wrapping_arithmetic; denominators_nonzero_no_int64_min_over_minus_one"
+assert_line "$GATE_LOG" "j2dr_gate_overflow_vectors 4"
 assert_line "$GATE_LOG" "j2dr_gate_functions 1"
 assert_line "$GATE_LOG" "j2dr_gate_function orbit_j2_drag_step"
 assert_line "$GATE_LOG" "j2dr_gate_selfcheck_max_delta 0"
@@ -58,7 +60,12 @@ gate_w="$(awk '/^j2dr_gate_wires /{print $2}' "$GATE_LOG")"
 gate_vec="$(awk '/^j2dr_gate_vectors /{print $2}' "$GATE_LOG")"
 [ -n "$gate_n" ] && [ "$gate_n" -gt 0 ] || fail "missing gate count"
 [ -n "$gate_w" ] && [ "$gate_w" -gt 0 ] || fail "missing wire count"
-[ -n "$gate_vec" ] && [ "$gate_vec" -ge 4 ] || fail "too few gate test vectors"
+[ -n "$gate_vec" ] && [ "$gate_vec" -ge 8 ] || fail "too few gate test vectors (need 4 base + 4 overflow/wrap)"
+# The vectors must actually exercise out-of-32-bit-range and 2^64 wrapping values.
+grep -Fq 'st.x0 4294967296' "$GATE_VEC" || fail "missing >32-bit positive vector"
+grep -Fq 'st.x0 -4294967296' "$GATE_VEC" || fail "missing >32-bit negative vector"
+grep -Fq 'st.x0 4611686018427387904' "$GATE_VEC" || fail "missing 2^62 overflow vector"
+grep -Fq 'st.vx -1234567890123456789' "$GATE_VEC" || fail "missing 64-bit drift vector"
 grep -Fq '"garbage_bits_max": 0' "$GATE_NET" || fail "gate netlist garbage_bits_max != 0"
 grep -Fq '"landauer_floor_joules": 0.0' "$GATE_NET" || fail "gate netlist landauer != 0"
 grep -Fq '"gates": '"$gate_n" "$GATE_NET" || fail "gate netlist gate count mismatch"
@@ -80,12 +87,10 @@ grep '^out ' "$ART/logs/orbit_j2_drag_gate_sim.log" > "$ART/logs/orbit_j2_drag_g
 "$COYOTE" run "$GATE_VM" --cpu > "$ART/logs/orbit_j2_drag_gate_vm_full.log" 2>&1 || fail "gate VM wrapper failed"
 grep '^out ' "$ART/logs/orbit_j2_drag_gate_vm_full.log" > "$ART/logs/orbit_j2_drag_gate_vm.out" || true
 [ -s "$ART/logs/orbit_j2_drag_gate_vm.out" ] || fail "empty gate VM output"
-# Verilog sim prints unsigned 32-bit port values; normalize VM signed values
-# to the same 32-bit two's-complement encoding before diffing.
-awk '{v=$NF+0; if (v<0) v=v+4294967296; $NF=sprintf("%.0f",v); print}' \
-  "$ART/logs/orbit_j2_drag_gate_vm.out" > "$ART/logs/orbit_j2_drag_gate_vm_u.out"
-diff -u "$ART/logs/orbit_j2_drag_gate_vm_u.out" "$ART/logs/orbit_j2_drag_gate_sim_only.out" > "$ART/logs/orbit_j2_drag_gate_parity.diff" || fail "gate Verilog/VM parity mismatch"
-echo "PASS j2 gate plane: width=32 gates=$gate_n wires=$gate_w assign_per_gate=1 garbage=0 landauer=0.000e0J vectors=$gate_vec parity_out=$(wc -l < "$ART/logs/orbit_j2_drag_gate_sim_only.out" | tr -d ' ')"
+# Both the Verilog simulator and the Coyote VM print signed 64-bit values.
+diff -u "$ART/logs/orbit_j2_drag_gate_vm.out" "$ART/logs/orbit_j2_drag_gate_sim_only.out" > "$ART/logs/orbit_j2_drag_gate_parity.diff" || fail "gate Verilog/VM parity mismatch"
+[ "$(wc -l < "$ART/logs/orbit_j2_drag_gate_sim_only.out" | tr -d ' ')" = "$((gate_vec * 36))" ] || fail "parity output count != vectors*36"
+echo "PASS j2 gate plane: width=64 gates=$gate_n wires=$gate_w assign_per_gate=1 garbage=0 landauer=0.000e0J vectors=$gate_vec parity_out=$(wc -l < "$ART/logs/orbit_j2_drag_gate_sim_only.out" | tr -d ' ')"
 
 j2i="$(awk '/^j2dr_j2_shear_initial /{print $2}' "$log")"
 bwx="$(awk '/^j2dr_bath_wx_64 /{print $2}' "$log")"
@@ -93,5 +98,5 @@ bwy="$(awk '/^j2dr_bath_wy_64 /{print $2}' "$log")"
 bwz="$(awk '/^j2dr_bath_wz_64 /{print $2}' "$log")"
 [ -n "$j2i" ] && [ "$j2i" -ne 0 ] || fail "J2 shear zero at initial state"
 awk -v x="$bwx" -v y="$bwy" -v z="$bwz" 'BEGIN{exit !((x!=0 || y!=0 || z!=0) && x>=-1000000 && y>=-1000000 && z>=-1000000)}' || fail "drag bath did not accumulate finite momentum: $bwx,$bwy,$bwz"
-echo "PASS reversible J2+drag: initial J2 shear=$j2i, bath64=($bwx,$bwy,$bwz), burn dV=525 rewind max|Δ|=0 over 512 ticks, long horizon 4096 ticks rewind max|Δ|=0, zero snapshots (VM mul/div reversible; affine rev_emit gate emitter does not lower mul/div; pure-Rust bounded-width 32-bit structural gate plane gates=$gate_n verified by Verilog sim/VM parity)"
+echo "PASS reversible J2+drag: initial J2 shear=$j2i, bath64=($bwx,$bwy,$bwz), burn dV=525 rewind max|Δ|=0 over 512 ticks, long horizon 4096 ticks rewind max|Δ|=0, zero snapshots (VM mul/div reversible; affine rev_emit gate emitter does not lower mul/div; pure-Rust full-width 64-bit wrapping structural gate plane gates=$gate_n verified by Verilog sim/VM parity on $gate_vec vectors including overflow/wrap)"
 echo "== prove_orbit_j2_drag PASS =="
