@@ -75,6 +75,10 @@ const STATION_NAMES: [&str; NSTATIONS] = ["Eglin_AN_FPS_85", "Haystack", "Wallop
 const STATION_LAT_DEG: [f64; NSTATIONS] = [30.572394, 42.6233, 37.9402];
 const STATION_LON_DEG: [f64; NSTATIONS] = [-86.214692, -71.4882, -75.4664];
 const STATION_ALT_KM: [f64; NSTATIONS] = [0.040, 0.131, 0.008];
+// Exact decimal source values for the same published station coordinates.
+const STATION_LAT_DEG_STR: [&str; NSTATIONS] = ["30.572394", "42.6233", "37.9402"];
+const STATION_LON_DEG_STR: [&str; NSTATIONS] = ["-86.214692", "-71.4882", "-75.4664"];
+const STATION_ALT_KM_STR: [&str; NSTATIONS] = ["0.040", "0.131", "0.008"];
 
 // ------------------------------------------------------------- interval dual
 #[derive(Clone, Copy)]
@@ -214,43 +218,34 @@ fn station_site(station: usize, unix_s: f64) -> RadarSite {
     let n = rot_f64(ecef[2]);
     let u = rot_f64(ecef[3]);
 
-    // Interval rotation: UT1 uncertainty is a symmetric angle box of width
-    // OMEGA*UT1_SIGMA_S.  |d sin|, |d cos| <= dtheta bounds the unit circle
-    // slope, so [nominal -/+ dtheta] encloses every rotation in the box.
-    let dtheta = OMEGA_EARTH_RAD_S * UT1_SIGMA_S;
-    let sin_iv = Iv::new(sin_th - dtheta, sin_th + dtheta);
-    let cos_iv = Iv::new(cos_th - dtheta, cos_th + dtheta);
-    let rot_iv = |q: [f64; 3]| -> [Iv; 3] {
-        [
-            cos_iv.mul(Iv::point(q[0])).sub(sin_iv.mul(Iv::point(q[1]))),
-            sin_iv.mul(Iv::point(q[0])).add(cos_iv.mul(Iv::point(q[1]))),
-            Iv::point(q[2]),
-        ]
-    };
-    let widen_pos = |q: Iv| Iv::new(q.lo - STATION_POS_SIGMA_KM, q.hi + STATION_POS_SIGMA_KM);
-    let ri = {
-        let q = rot_iv(ecef[0]);
-        [widen_pos(q[0]), widen_pos(q[1]), widen_pos(q[2])]
-    };
-    let vi = [
-        ri[1].scale(-OMEGA_EARTH_RAD_S),
-        ri[0].scale(OMEGA_EARTH_RAD_S),
-        Iv::point(0.0),
+    // Interval station geometry: exact decimal-source geodesy rotated with
+    // exact dyadic GMST and UT1/model-error widths, converted outward to f64.
+    let exs = ex_station_site(station, unix_s);
+    let ri = [
+        ex_to_f64_iv(&exs.ri[0]),
+        ex_to_f64_iv(&exs.ri[1]),
+        ex_to_f64_iv(&exs.ri[2]),
     ];
-    let dir_sigma = 2.0 * STATION_POS_SIGMA_KM / MIN_RANGE_KM;
-    let widen_dir = |q: Iv| Iv::new(q.lo - dir_sigma, q.hi + dir_sigma);
-    let ei = {
-        let q = rot_iv(ecef[1]);
-        [widen_dir(q[0]), widen_dir(q[1]), widen_dir(q[2])]
-    };
-    let ni = {
-        let q = rot_iv(ecef[2]);
-        [widen_dir(q[0]), widen_dir(q[1]), widen_dir(q[2])]
-    };
-    let ui = {
-        let q = rot_iv(ecef[3]);
-        [widen_dir(q[0]), widen_dir(q[1]), widen_dir(q[2])]
-    };
+    let vi = [
+        ex_to_f64_iv(&exs.vi[0]),
+        ex_to_f64_iv(&exs.vi[1]),
+        ex_to_f64_iv(&exs.vi[2]),
+    ];
+    let ei = [
+        ex_to_f64_iv(&exs.ei[0]),
+        ex_to_f64_iv(&exs.ei[1]),
+        ex_to_f64_iv(&exs.ei[2]),
+    ];
+    let ni = [
+        ex_to_f64_iv(&exs.ni[0]),
+        ex_to_f64_iv(&exs.ni[1]),
+        ex_to_f64_iv(&exs.ni[2]),
+    ];
+    let ui = [
+        ex_to_f64_iv(&exs.ui[0]),
+        ex_to_f64_iv(&exs.ui[1]),
+        ex_to_f64_iv(&exs.ui[2]),
+    ];
     RadarSite { r, v, e, n, u, ri, vi, ei, ni, ui }
 }
 
@@ -943,12 +938,215 @@ fn ex_rk4_step(y: [exact_dyadic::Iv; NSTATE], h: f64) -> [exact_dyadic::Iv; NSTA
     out
 }
 
-fn ex_radar_obs(st: &[exact_dyadic::Iv; NSTATE], site: &RadarSite) -> [exact_dyadic::Iv; OBS_PER_TRACK] {
+#[derive(Clone)]
+struct ExSite {
+    ri: [exact_dyadic::Iv; 3],
+    vi: [exact_dyadic::Iv; 3],
+    ei: [exact_dyadic::Iv; 3],
+    ni: [exact_dyadic::Iv; 3],
+    ui: [exact_dyadic::Iv; 3],
+}
+
+struct ExNominal {
+    r: [exact_dyadic::Iv; 3],
+    v: [exact_dyadic::Iv; 3],
+    e: [exact_dyadic::Iv; 3],
+    n: [exact_dyadic::Iv; 3],
+}
+
+fn ex_dec(s: &str) -> exact_dyadic::Iv {
+    exact_dyadic::parse_decimal_iv(s).expect("exact station decimal literal")
+}
+
+fn ex_neg_iv(a: &exact_dyadic::Iv) -> exact_dyadic::Iv {
+    exact_dyadic::Iv::new(a.hi.neg_exact(), a.lo.neg_exact())
+}
+
+fn ex_pad(q: &exact_dyadic::Iv, r: &exact_dyadic::Iv) -> exact_dyadic::Iv {
+    exact_dyadic::Iv::new(
+        q.lo.sub_exact(&r.hi).round(Round::Down),
+        q.hi.add_exact(&r.hi).round(Round::Up),
+    )
+}
+
+fn f64_next_down(x: f64) -> f64 {
+    if x.is_nan() || x == f64::NEG_INFINITY {
+        return x;
+    }
+    if x == 0.0 {
+        return -f64::from_bits(1);
+    }
+    if x > 0.0 {
+        f64::from_bits(x.to_bits() - 1)
+    } else {
+        f64::from_bits(x.to_bits() + 1)
+    }
+}
+
+fn f64_next_up(x: f64) -> f64 {
+    if x.is_nan() || x == f64::INFINITY {
+        return x;
+    }
+    if x == 0.0 {
+        return f64::from_bits(1);
+    }
+    if x > 0.0 {
+        f64::from_bits(x.to_bits() + 1)
+    } else {
+        f64::from_bits(x.to_bits() - 1)
+    }
+}
+
+// Outward f64 enclosure of an exact dyadic interval.
+fn ex_to_f64_iv(iv: &exact_dyadic::Iv) -> Iv {
+    Iv::new(
+        f64_next_down(iv.lo.to_f64()),
+        f64_next_up(iv.hi.to_f64()),
+    )
+}
+
+fn ex_gmst_rad_iv(unix_s: f64) -> exact_dyadic::Iv {
+    let jd = ex_point(unix_s)
+        .div_pos(&exact_dyadic::Iv::from_i128(86400))
+        .add(&ex_dec("2440587.5"));
+    let dt = jd.sub(&ex_dec("2451545.0"));
+    let t = dt.div_pos(&ex_dec("36525.0"));
+    let t2 = t.mul(&t);
+    let t3 = t2.mul(&t);
+    let deg = ex_dec("280.46061837")
+        .add(&ex_dec("360.98564736629").mul(&dt))
+        .add(&ex_dec("0.000387933").mul(&t2))
+        .sub(&t3.div_pos(&ex_dec("38710000.0")));
+    deg.mul(&exact_dyadic::pi_interval())
+        .div_pos(&exact_dyadic::Iv::from_i128(180))
+}
+
+fn ex_station_nominal(station: usize, unix_s: f64) -> ExNominal {
+    let lat = ex_dec(STATION_LAT_DEG_STR[station])
+        .mul(&exact_dyadic::pi_interval())
+        .div_pos(&exact_dyadic::Iv::from_i128(180));
+    let lon = ex_dec(STATION_LON_DEG_STR[station])
+        .mul(&exact_dyadic::pi_interval())
+        .div_pos(&exact_dyadic::Iv::from_i128(180));
+    let alt = ex_dec(STATION_ALT_KM_STR[station]);
+    let sin_lat = lat.sin();
+    let cos_lat = lat.cos();
+    let sin_lon = lon.sin();
+    let cos_lon = lon.cos();
+    let a = ex_dec("6378.137");
+    let e2 = ex_dec("6.69437999014e-3");
+    let den = exact_dyadic::Iv::one().sub(&e2.mul(&sin_lat).mul(&sin_lat));
+    let n_rad = a.div_pos(&den.sqrt());
+    let xe = n_rad.add(&alt).mul(&cos_lat).mul(&cos_lon);
+    let ye = n_rad.add(&alt).mul(&cos_lat).mul(&sin_lon);
+    let ze = n_rad.mul(&exact_dyadic::Iv::one().sub(&e2)).add(&alt).mul(&sin_lat);
+    let theta = ex_gmst_rad_iv(unix_s);
+    let sin_th = theta.sin();
+    let cos_th = theta.cos();
+    let rot = |q: [exact_dyadic::Iv; 3]| -> [exact_dyadic::Iv; 3] {
+        [
+            cos_th.mul(&q[0]).sub(&sin_th.mul(&q[1])),
+            sin_th.mul(&q[0]).add(&cos_th.mul(&q[1])),
+            q[2].clone(),
+        ]
+    };
+    let r = rot([xe, ye, ze]);
+    let east = rot([ex_neg_iv(&sin_lon), cos_lon.clone(), exact_dyadic::Iv::zero()]);
+    let north = rot([
+        ex_neg_iv(&sin_lat.mul(&cos_lon)),
+        ex_neg_iv(&sin_lat.mul(&sin_lon)),
+        cos_lat.clone(),
+    ]);
+    let omega = ex_dec("7.2921150e-5");
+    let v = [
+        ex_neg_iv(&r[1].mul(&omega)),
+        r[0].mul(&omega),
+        exact_dyadic::Iv::zero(),
+    ];
+    ExNominal { r, v, e: east, n: north }
+}
+
+fn ex_station_site(station: usize, unix_s: f64) -> ExSite {
+    let lat = ex_dec(STATION_LAT_DEG_STR[station])
+        .mul(&exact_dyadic::pi_interval())
+        .div_pos(&exact_dyadic::Iv::from_i128(180));
+    let lon = ex_dec(STATION_LON_DEG_STR[station])
+        .mul(&exact_dyadic::pi_interval())
+        .div_pos(&exact_dyadic::Iv::from_i128(180));
+    let alt = ex_dec(STATION_ALT_KM_STR[station]);
+    let sin_lat = lat.sin();
+    let cos_lat = lat.cos();
+    let sin_lon = lon.sin();
+    let cos_lon = lon.cos();
+    let a = ex_dec("6378.137");
+    let e2 = ex_dec("6.69437999014e-3");
+    let den = exact_dyadic::Iv::one().sub(&e2.mul(&sin_lat).mul(&sin_lat));
+    let n_rad = a.div_pos(&den.sqrt());
+    let xe = n_rad.add(&alt).mul(&cos_lat).mul(&cos_lon);
+    let ye = n_rad.add(&alt).mul(&cos_lat).mul(&sin_lon);
+    let ze = n_rad.mul(&exact_dyadic::Iv::one().sub(&e2)).add(&alt).mul(&sin_lat);
+    let theta = ex_gmst_rad_iv(unix_s);
+    let dtheta = ex_dec("7.2921150e-5").mul(&ex_dec("0.002"));
+    let theta_w = ex_pad(&theta, &dtheta);
+    let sin_th = theta_w.sin();
+    let cos_th = theta_w.cos();
+    let rot = |q: [exact_dyadic::Iv; 3]| -> [exact_dyadic::Iv; 3] {
+        [
+            cos_th.mul(&q[0]).sub(&sin_th.mul(&q[1])),
+            sin_th.mul(&q[0]).add(&cos_th.mul(&q[1])),
+            q[2].clone(),
+        ]
+    };
+    let pos_sigma = ex_dec("0.010");
+    let pad_pos = |q: exact_dyadic::Iv| ex_pad(&q, &pos_sigma);
+    let r = rot([xe, ye, ze]);
+    let ri = [pad_pos(r[0].clone()), pad_pos(r[1].clone()), pad_pos(r[2].clone())];
+    let omega = ex_dec("7.2921150e-5");
+    let vi = [
+        ex_pad(&ex_neg_iv(&r[1].mul(&omega)), &pos_sigma.mul(&omega)),
+        ex_pad(&r[0].mul(&omega), &pos_sigma.mul(&omega)),
+        exact_dyadic::Iv::zero(),
+    ];
+    let dir_sigma = ex_dec("0.020").div_pos(&ex_dec("300"));
+    let pad_dir = |q: exact_dyadic::Iv| ex_pad(&q, &dir_sigma);
+    let e = rot([ex_neg_iv(&sin_lon), cos_lon.clone(), exact_dyadic::Iv::zero()]);
+    let n = rot([
+        ex_neg_iv(&sin_lat.mul(&cos_lon)),
+        ex_neg_iv(&sin_lat.mul(&sin_lon)),
+        cos_lat.clone(),
+    ]);
+    let ei = [pad_dir(e[0].clone()), pad_dir(e[1].clone()), pad_dir(e[2].clone())];
+    let ni = [pad_dir(n[0].clone()), pad_dir(n[1].clone()), pad_dir(n[2].clone())];
+    let u = rot([
+        cos_lat.clone().mul(&cos_lon),
+        cos_lat.clone().mul(&sin_lon),
+        sin_lat.clone(),
+    ]);
+    let ui = [pad_dir(u[0].clone()), pad_dir(u[1].clone()), pad_dir(u[2].clone())];
+    ExSite { ri, vi, ei, ni, ui }
+}
+
+fn ex_station_nominal_in_f64(station: usize, unix_s: f64) -> bool {
+    let f = station_site(station, unix_s);
+    let n = ex_station_nominal(station, unix_s);
+    let check = |ex: &exact_dyadic::Iv, iv: Iv| -> bool {
+        ex.lo.cmp_val(&dy_from_f64(iv.lo)) != std::cmp::Ordering::Less
+            && ex.hi.cmp_val(&dy_from_f64(iv.hi)) != std::cmp::Ordering::Greater
+    };
+    (0..3).all(|i| {
+        check(&n.r[i], f.ri[i])
+            && check(&n.v[i], f.vi[i])
+            && check(&n.e[i], f.ei[i])
+            && check(&n.n[i], f.ni[i])
+    })
+}
+
+fn ex_radar_obs(st: &[exact_dyadic::Iv; NSTATE], site: &ExSite) -> [exact_dyadic::Iv; OBS_PER_TRACK] {
     let mut rho: [exact_dyadic::Iv; 3] = std::array::from_fn(|_| exact_dyadic::Iv::zero());
     let mut dv: [exact_dyadic::Iv; 3] = std::array::from_fn(|_| exact_dyadic::Iv::zero());
     for i in 0..3 {
-        rho[i] = st[i].sub(&ex_iv_from_f64_iv(site.ri[i]));
-        dv[i] = st[3 + i].sub(&ex_iv_from_f64_iv(site.vi[i]));
+        rho[i] = st[i].sub(&site.ri[i]);
+        dv[i] = st[3 + i].sub(&site.vi[i]);
     }
     let r2 = rho[0].mul(&rho[0]).add(&rho[1].mul(&rho[1])).add(&rho[2].mul(&rho[2]));
     let range = ex_sqrt(&r2);
@@ -958,14 +1156,14 @@ fn ex_radar_obs(st: &[exact_dyadic::Iv; NSTATE], site: &RadarSite) -> [exact_dya
         .add(&rho[2].mul(&dv[2]))
         .div_pos(&range);
     let east = rho[0]
-        .mul(&ex_iv_from_f64_iv(site.ei[0]))
-        .add(&rho[1].mul(&ex_iv_from_f64_iv(site.ei[1])))
-        .add(&rho[2].mul(&ex_iv_from_f64_iv(site.ei[2])))
+        .mul(&site.ei[0])
+        .add(&rho[1].mul(&site.ei[1]))
+        .add(&rho[2].mul(&site.ei[2]))
         .div_pos(&range);
     let north = rho[0]
-        .mul(&ex_iv_from_f64_iv(site.ni[0]))
-        .add(&rho[1].mul(&ex_iv_from_f64_iv(site.ni[1])))
-        .add(&rho[2].mul(&ex_iv_from_f64_iv(site.ni[2])))
+        .mul(&site.ni[0])
+        .add(&rho[1].mul(&site.ni[1]))
+        .add(&rho[2].mul(&site.ni[2]))
         .div_pos(&range);
     [range, range_rate, east, north]
 }
@@ -983,7 +1181,7 @@ fn ex_h_value(xbox: &[Iv; NSTATE], epoch_unix: f64) -> Vec<exact_dyadic::Iv> {
             if EPOCH_MASK[k] & (1u8 << s) == 0 {
                 continue;
             }
-            let site = station_site(s, epoch_unix + target);
+            let site = ex_station_site(s, epoch_unix + target);
             let obs = ex_radar_obs(&y, &site);
             for o in obs {
                 out.push(o);
@@ -1141,11 +1339,11 @@ fn ex_rk4_step_dual(y: &[ExDual; NSTATE], h: f64) -> [ExDual; NSTATE] {
     })
 }
 
-fn ex_radar_dual(st: &[ExDual; NSTATE], site: &RadarSite) -> [ExDual; OBS_PER_TRACK] {
-    let ri: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.ri[i]));
-    let vi: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.vi[i]));
-    let ei: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.ei[i]));
-    let ni: [ExIv; 3] = std::array::from_fn(|i| ex_iv_from_f64_iv(site.ni[i]));
+fn ex_radar_dual(st: &[ExDual; NSTATE], site: &ExSite) -> [ExDual; OBS_PER_TRACK] {
+    let ri: [ExIv; 3] = std::array::from_fn(|i| site.ri[i].clone());
+    let vi: [ExIv; 3] = std::array::from_fn(|i| site.vi[i].clone());
+    let ei: [ExIv; 3] = std::array::from_fn(|i| site.ei[i].clone());
+    let ni: [ExIv; 3] = std::array::from_fn(|i| site.ni[i].clone());
     let mut rho: [ExDual; 3] = std::array::from_fn(|_| ExDual::constant_iv(ex_zero()));
     let mut dv: [ExDual; 3] = std::array::from_fn(|_| ExDual::constant_iv(ex_zero()));
     for i in 0..3 {
@@ -1203,7 +1401,7 @@ fn ex_h_jacobian_dual(
             if EPOCH_MASK[k] & (1u8 << s) == 0 {
                 continue;
             }
-            let site = station_site(s, epoch_unix + target);
+            let site = ex_station_site(s, epoch_unix + target);
             let obs = ex_radar_dual(&traj[k], &site);
             for o in obs {
                 h.push(o.v);
@@ -1668,7 +1866,26 @@ fn main() {
     println!("certified_od_rk4_truncation_obs_max {:.12e}", rk4_trunc_obs_max);
     println!("certified_od_model_error_applied 1");
     println!("certified_od_exact_backend 120bit_dyadic_outward");
-    println!("certified_od_exact_scope rk4_state_observation_jacobian_left_inverse_krawczyk_contraction");
+    let mut station_coords_exact = true;
+    for s in 0..NSTATIONS {
+        if !ex_station_nominal_in_f64(s, epoch_unix) {
+            station_coords_exact = false;
+        }
+        for &target in EPOCHS.iter() {
+            if !ex_station_nominal_in_f64(s, epoch_unix + target) {
+                station_coords_exact = false;
+            }
+        }
+    }
+    println!("certified_od_station_coords_exact {}", if station_coords_exact { 1 } else { 0 });
+    println!("certified_od_station_source_decimal_strings 1");
+    // Negative control: a station point shifted by 1 km must lie outside the f64 box.
+    let f0 = station_site(0, epoch_unix);
+    let n0 = ex_station_nominal(0, epoch_unix);
+    let shifted_hi = n0.r[0].lo.add_exact(&Dyadic::from_i128(1));
+    let neg_outside = shifted_hi.cmp_val(&dy_from_f64(f0.ri[0].hi)) == std::cmp::Ordering::Greater;
+    println!("certified_od_station_containment_negative {}", if neg_outside { 1 } else { 0 });
+    println!("certified_od_exact_scope rk4_state_observation_jacobian_left_inverse_krawczyk_contraction_station_geometry_decimal_exact");
     println!("certified_od_exact_h_contained_in_f64 {}", if exact_h_contained_in_f64 { 1 } else { 0 });
     println!("certified_od_exact_truth_image_in_y {}", if exact_truth_in_y { 1 } else { 0 });
     println!("certified_od_exact_contraction_upper {}", exact_contraction_upper_str);

@@ -59,20 +59,39 @@
 // fragmentations (Fengyun-1C, Cosmos-2251, Iridium-33, Cosmos-1408).  The
 // largest surviving tracked cloud (Fengyun-1C, 1,993 objects) is a data-backed
 // lower bound on the yield of a catalog-scale catastrophic collision; it is
-// reported and used for a calibrated scenario bracket alongside the
-// conservative declared [1000, 3000] yield envelope.
+// reported and used as the main yield interval [1993, 3000].  The legacy
+// declared [1000, 3000] yield interval is kept only in the sensitivity
+// comparison envelope.
 //
-// Real object-size evidence: data/catalog/satcat_rcs.csv is a pinned filter of
-// the public CelesTrak SATCAT (fetched 2026-12-27) restricted to the 14,577
-// catalog NORAD IDs.  It carries the published median radar cross-section
-// (RCS, m^2) where available.  RCS is not a physical diameter and is
-// orientation- and shape-dependent; the tool therefore reports coverage and
-// quantiles of the RCS-equivalent area diameter d_eq = 2*sqrt(RCS/pi), and
-// uses the interquartile range of pairwise sums of measured DEBRIS d_eq values
-// as an evidence-backed HBD scenario (not a confidence bound and not physical
-// size).  The declared [0.10, 0.40] m HBD envelope remains the conservative
-// main model because payload RCS coverage is sparse (360/11,896) and RCS is
-// not direct size.
+// Real object-size and cross-section data (main model):
+// * data/catalog/gcat_sizes.csv is a pinned filter of Jonathan McDowell's
+//   public GCAT satcat.tsv snapshot for the 14,577 catalog NORAD IDs; it
+//   supplies Length, Diameter and Span (metres) and the GCAT '?' estimate
+//   flags for every payload.  Each payload is modeled as a rectangular box
+//   L x D x S whose mean projected area over isotropic directions is
+//   A = (L*D + L*S + D*S)/2.  The hard-body diameter is the equivalent-area
+//   diameter d_eq = 2*sqrt(A/pi).  Each dimension carries its own +/-10%
+//   interval when unflagged and +/-20% when its GCAT flag is '?'.
+// * data/catalog/satcat_rcs.csv is a pinned filter of CelesTrak SATCAT RCS
+//   (median radar cross-section, m^2).  Debris RCS is converted to physical
+//   characteristic length through the NASA Size Estimation Model
+//   (data/catalog/nasa_sem_mie.csv, NASA-Handbook 8719.14 Table 4.4-4 /
+//   NASA/TP-2019-28719 Table 3-6), scanning the documented SSN radar bands
+//   from X-band 0.03 m to UHF 0.68 m, the +/-3 dB SEM RCS scatter (factor
+//   0.5..2.0), and a +/-10% SEM calibration interval.  The 73 debris objects
+//   without a published RCS use the measured debris range as a bounded
+//   interval.
+// * Each 25 km shell gets a mean pair collision cross-section computed from
+//   the measured equivalent-diameter distribution of its payloads and debris,
+//   with interval MASTER-8 shell population weights for the tracked objects
+//   and the untracked remainder using the measured debris size distribution.
+//   Missing-RCS debris are bounded by the measured debris range in their own
+//   25 km shell when that shell has measured debris, otherwise by the global
+//   measured debris range.  The main model uses this per-shell cross-section
+//   and yield interval [1993, 3000]: 1993 is the observed lower bound from the
+//   largest surviving tracked breakup cloud, 3000 is a declared upper cap.
+// The legacy uniform [0.10, 0.40] m HBD envelope and global debris RCS IQR are
+// retained only as sensitivity comparisons.
 //
 // Build: rustc -O --edition 2021 tools/kessler_equilibrium.rs -o build/kessler_equilibrium
 
@@ -97,6 +116,23 @@ const YIELD_LO: f64 = 1000.0;
 const YIELD_HI: f64 = 3000.0;
 const DIAMETER_LO_M: f64 = 0.10;
 const DIAMETER_HI_M: f64 = 0.40;
+// NASA SEM RCS-to-characteristic-length calibration inputs.  SATCAT RCS is a
+// Space Surveillance Network median RCS without a published single wavelength;
+// the interval covers the documented SSN radar bands from X-band (Haystack,
+// 10 GHz, 0.03 m) to UHF (Eglin AN/FPS-85, 442 MHz, 0.68 m).  The NASA SEM
+// debris RCS scatter is +/-3 dB (factor 0.5..2.0 in RCS), and the empirical
+// SEM curve itself is given a +/-10% model interval.
+const RCS_WAVELENGTH_LO_M: f64 = 0.03;
+const RCS_WAVELENGTH_HI_M: f64 = 0.68;
+const RCS_SCATTER_LO: f64 = 0.5;
+const RCS_SCATTER_HI: f64 = 2.0;
+const SEM_MODEL_REL: f64 = 0.10;
+const SEM_LAMBDA_BINS: usize = 128;
+// GCAT dimension flags: '?' values are estimates good to about 20 percent
+// (GCAT column documentation); unflagged values receive a +/-10 percent
+// shape/characteristic-length model interval.
+const GCAT_KNOWN_REL: f64 = 0.10;
+const GCAT_GUESS_REL: f64 = 0.20;
 
 fn pi_iv() -> Iv {
     Iv {
@@ -132,7 +168,7 @@ fn shell_volume_iv(alt_center: Iv) -> Result<Iv, String> {
 
 #[derive(Clone, Debug)]
 struct ProfilePoint {
-    density_km3: Iv,
+    altitude_km: Iv,
     vrel_km_s: Iv,
     initial_population: Iv,
 }
@@ -352,6 +388,7 @@ fn sigma_interval() -> Result<Iv, String> {
 struct RcsRow {
     object_type: String,
     rcs_m2: Option<f64>,
+    rcs_raw: Option<String>,
 }
 
 fn parse_satcat_rcs(text: &str) -> Result<(BTreeMap<String, RcsRow>, usize, usize), String> {
@@ -404,6 +441,11 @@ fn parse_satcat_rcs(text: &str) -> Result<(BTreeMap<String, RcsRow>, usize, usiz
             with_rcs += 1;
             Some(v)
         };
+        let rcs_raw = if rcs_s.is_empty() {
+            None
+        } else {
+            Some(rcs_s.to_string())
+        };
         for (col, name) in [(3usize, "apogee_km"), (4usize, "perigee_km")] {
             let s = f[col].trim();
             if !s.is_empty() {
@@ -426,6 +468,7 @@ fn parse_satcat_rcs(text: &str) -> Result<(BTreeMap<String, RcsRow>, usize, usiz
             RcsRow {
                 object_type: object_type.to_string(),
                 rcs_m2,
+                rcs_raw,
             },
         );
         rows += 1;
@@ -468,6 +511,422 @@ fn load_satcat_rcs() -> Result<(BTreeMap<String, RcsRow>, usize, usize), String>
     let path = "data/catalog/satcat_rcs.csv";
     let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
     parse_satcat_rcs(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+#[derive(Clone, Debug)]
+struct GcatRow {
+    gcat_type: String,
+    length: Iv,
+    lflag: char,
+    diameter: Iv,
+    dflag: char,
+    span: Iv,
+    sflag: char,
+}
+
+fn parse_gcat_flag(s: &str) -> Result<char, String> {
+    match s {
+        "." => Ok('.'),
+        "?" => Ok('?'),
+        other => Err(format!("bad GCAT dimension flag '{other}' (expected '.' or '?')")),
+    }
+}
+
+fn parse_gcat_size(s: &str, name: &str) -> Result<Iv, String> {
+    if s.is_empty() {
+        return Err(format!("empty GCAT {name}"));
+    }
+    let v = s
+        .parse::<f64>()
+        .map_err(|_| format!("malformed GCAT {name} '{s}'"))?;
+    if !v.is_finite() || v < 0.0 {
+        return Err(format!("non-finite/negative GCAT {name} '{s}'"));
+    }
+    Iv::from_decimal(s).map_err(|e| format!("GCAT {name} '{s}': {e}"))
+}
+
+fn parse_gcat_sizes(text: &str) -> Result<BTreeMap<String, GcatRow>, String> {
+    const HEADER: &str =
+        "norad_cat_id,gcat_type,length_m,length_flag,diameter_m,diameter_flag,span_m,span_flag";
+    let normalized = text.replace('\r', "");
+    let mut lines = normalized.lines();
+    let head = lines
+        .next()
+        .ok_or_else(|| "GCAT sizes CSV is empty".to_string())?
+        .trim();
+    if head != HEADER {
+        return Err(format!("GCAT sizes CSV bad header '{head}'"));
+    }
+    let mut map: BTreeMap<String, GcatRow> = BTreeMap::new();
+    for (ln, raw) in lines.enumerate() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() != 8 {
+            return Err(format!("GCAT sizes CSV line {}: expected 8 fields", ln + 2));
+        }
+        let id = f[0].trim();
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("GCAT sizes CSV line {}: bad NORAD id '{id}'", ln + 2));
+        }
+        let gcat_type = f[1].trim();
+        if gcat_type.is_empty()
+            || !gcat_type
+                .bytes()
+                .all(|b| {
+                    b.is_ascii_uppercase()
+                        || b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || b == b'-'
+                        || b == b'+'
+                })
+        {
+            return Err(format!(
+                "GCAT sizes CSV line {}: bad GCAT type '{gcat_type}'",
+                ln + 2
+            ));
+        }
+        let length = parse_gcat_size(f[2].trim(), "length_m")
+            .map_err(|e| format!("GCAT sizes CSV line {}: {e}", ln + 2))?;
+        let lflag = parse_gcat_flag(f[3].trim())
+            .map_err(|e| format!("GCAT sizes CSV line {}: {e}", ln + 2))?;
+        let diameter = parse_gcat_size(f[4].trim(), "diameter_m")
+            .map_err(|e| format!("GCAT sizes CSV line {}: {e}", ln + 2))?;
+        let dflag = parse_gcat_flag(f[5].trim())
+            .map_err(|e| format!("GCAT sizes CSV line {}: {e}", ln + 2))?;
+        let span = parse_gcat_size(f[6].trim(), "span_m")
+            .map_err(|e| format!("GCAT sizes CSV line {}: {e}", ln + 2))?;
+        let sflag = parse_gcat_flag(f[7].trim())
+            .map_err(|e| format!("GCAT sizes CSV line {}: {e}", ln + 2))?;
+        if map.contains_key(id) {
+            return Err(format!("GCAT sizes CSV duplicate NORAD id {id}"));
+        }
+        map.insert(
+            id.to_string(),
+            GcatRow {
+                gcat_type: gcat_type.to_string(),
+                length,
+                lflag,
+                diameter,
+                dflag,
+                span,
+                sflag,
+            },
+        );
+    }
+    if map.is_empty() {
+        return Err("GCAT sizes CSV has no rows".into());
+    }
+    Ok(map)
+}
+
+fn validate_gcat_parser_selfcheck() -> Result<usize, String> {
+    const HEADER: &str =
+        "norad_cat_id,gcat_type,length_m,length_flag,diameter_m,diameter_flag,span_m,span_flag\n";
+    let ok = format!("{HEADER}1,P,3.0,.,2.0,.,8.0,?\n2,D,0.0,.,0.0,.,0.0,.\n");
+    if parse_gcat_sizes(&ok).is_err() {
+        return Err("GCAT parser rejected valid fixture".into());
+    }
+    let bad = [
+        "".to_string(),
+        "norad_cat_id,gcat_type\n1,P\n".to_string(),
+        format!("{HEADER}X,P,3.0,.,2.0,.,8.0,.\n"),
+        format!("{HEADER}1,P,NaN,.,2.0,.,8.0,.\n"),
+        format!("{HEADER}1,P,-1.0,.,2.0,.,8.0,.\n"),
+        format!("{HEADER}1,P,3.0,x,2.0,.,8.0,.\n"),
+        format!("{HEADER}1,P,3.0,.,2.0,.,8.0,.\n1,D,0.0,.,0.0,.,0.0,.\n"),
+    ];
+    let mut rejected = 0usize;
+    for case in &bad {
+        if parse_gcat_sizes(case).is_err() {
+            rejected += 1;
+        }
+    }
+    if rejected != bad.len() {
+        return Err(format!(
+            "GCAT parser accepted {} invalid fixtures",
+            bad.len() - rejected
+        ));
+    }
+    Ok(rejected)
+}
+
+fn load_gcat_sizes() -> Result<BTreeMap<String, GcatRow>, String> {
+    let path = "data/catalog/gcat_sizes.csv";
+    let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+    parse_gcat_sizes(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+#[derive(Clone, Debug)]
+struct SemTable {
+    x: Vec<Iv>,
+    z: Vec<Iv>,
+}
+
+fn parse_sem_table(text: &str) -> Result<SemTable, String> {
+    let mut x = Vec::new();
+    let mut z = Vec::new();
+    let mut have_header = false;
+    for (ln, raw) in text.replace('\r', "").lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if !have_header {
+            if line != "x_over_lambda,z_over_lambda2" {
+                return Err(format!("NASA SEM CSV bad header '{line}'"));
+            }
+            have_header = true;
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() != 2 {
+            return Err(format!("NASA SEM CSV line {}: expected 2 fields", ln + 1));
+        }
+        let xv = Iv::from_decimal(f[0].trim())
+            .map_err(|e| format!("NASA SEM CSV line {}: bad x: {e}", ln + 1))?;
+        let zv = Iv::from_decimal(f[1].trim())
+            .map_err(|e| format!("NASA SEM CSV line {}: bad z: {e}", ln + 1))?;
+        if !xv.ok() || !zv.ok() || xv.lo <= 0.0 || zv.lo <= 0.0 {
+            return Err(format!("NASA SEM CSV line {}: non-positive/non-finite point", ln + 1));
+        }
+        if let Some(prev_z) = z.last() {
+            let pz: &Iv = prev_z;
+            if zv.lo <= pz.hi {
+                return Err(format!("NASA SEM CSV line {}: z not strictly increasing", ln + 1));
+            }
+            let prev_x: &Iv = x.last().unwrap();
+            if xv.lo <= prev_x.hi {
+                return Err(format!("NASA SEM CSV line {}: x not strictly increasing", ln + 1));
+            }
+        }
+        x.push(xv);
+        z.push(zv);
+    }
+    if !have_header || x.len() != 23 {
+        return Err(format!(
+            "NASA SEM CSV expected 23 Mie points, got {} (header={have_header})",
+            x.len()
+        ));
+    }
+    Ok(SemTable { x, z })
+}
+
+fn validate_sem_parser_selfcheck() -> Result<usize, String> {
+    let header = "x_over_lambda,z_over_lambda2\n";
+    let body: String = (1..=23)
+        .map(|i| format!("{:.5},{:.6}\n", 0.1 + 0.05 * i as f64, 0.001 * 1.15_f64.powi(i)))
+        .collect();
+    let ok = format!("{header}{body}");
+    if parse_sem_table(&ok).is_err() {
+        return Err("NASA SEM parser rejected valid fixture".into());
+    }
+    let mut bad: Vec<String> = Vec::new();
+    bad.push(String::new());
+    bad.push(format!("wrong,header\n{body}"));
+    bad.push(format!("{header}{}", &body[..body.len() / 2]));
+    bad.push(format!("{header}NaN,0.001\n"));
+    bad.push(format!("{header}0.1,0.0\n"));
+    bad.push(format!("{header}0.2,0.1\n{header}0.1,0.2\n{body}"));
+    let mut rejected = 0usize;
+    for case in &bad {
+        if parse_sem_table(case).is_err() {
+            rejected += 1;
+        }
+    }
+    if rejected != bad.len() {
+        return Err(format!(
+            "NASA SEM parser accepted {} invalid fixtures",
+            bad.len() - rejected
+        ));
+    }
+    Ok(rejected)
+}
+
+fn load_sem_table() -> Result<SemTable, String> {
+    let path = "data/catalog/nasa_sem_mie.csv";
+    let text = fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
+    parse_sem_table(&text).map_err(|e| format!("{path}: {e}"))
+}
+
+fn iv_ln(x: Iv) -> Iv {
+    if !x.ok() || x.lo <= 0.0 {
+        return Iv::nan();
+    }
+    Iv::new(dn(x.lo.ln()), up(x.hi.ln()))
+}
+
+fn iv_exp(x: Iv) -> Iv {
+    if !x.ok() {
+        return Iv::nan();
+    }
+    Iv::new(dn(x.lo.exp()), up(x.hi.exp()))
+}
+
+fn sem_x_scalar(z: Iv, sem: &SemTable) -> Result<Iv, String> {
+    if !z.ok() || z.lo <= 0.0 {
+        return Err("NASA SEM non-positive z".into());
+    }
+    let n = sem.z.len();
+    // Below the first Mie table point use the NASA Rayleigh branch;
+    // above the last point use the NASA optical branch.
+    if z.mid() < sem.z[0].mid() {
+        let pi5 = pi_iv()
+            .mul(pi_iv())
+            .mul(pi_iv())
+            .mul(pi_iv())
+            .mul(pi_iv());
+        let denom = pi5.scale(9.0);
+        let q = z.scale(4.0).div(denom);
+        if !q.ok() || q.lo <= 0.0 {
+            return Err("invalid NASA SEM Rayleigh branch".into());
+        }
+        return Ok(iv_exp(iv_ln(q).div(Iv::exact(6.0))));
+    }
+    if z.mid() > sem.z[n - 1].mid() {
+        let q = z.scale(4.0).div(pi_iv());
+        if !q.ok() || q.lo <= 0.0 {
+            return Err("invalid NASA SEM optical branch".into());
+        }
+        return Ok(q.sqrt());
+    }
+    let mut i = 0usize;
+    while i + 1 < n && z.mid() > sem.z[i + 1].mid() {
+        i += 1;
+    }
+    if i + 1 >= n {
+        i = n - 2;
+    }
+    let z0 = iv_ln(sem.z[i]);
+    let z1 = iv_ln(sem.z[i + 1]);
+    let x0 = iv_ln(sem.x[i]);
+    let x1 = iv_ln(sem.x[i + 1]);
+    let t = iv_ln(z).sub(z0).div(z1.sub(z0));
+    let lx = x0.add(t.mul(x1.sub(x0)));
+    let out = iv_exp(lx);
+    if !out.ok() || out.lo <= 0.0 {
+        return Err("invalid NASA SEM interpolation".into());
+    }
+    Ok(out)
+}
+
+fn sem_x_interval(zlo: f64, zhi: f64, sem: &SemTable) -> Result<Iv, String> {
+    if !(zlo > 0.0 && zhi >= zlo && zhi.is_finite()) {
+        return Err(format!("invalid NASA SEM z interval [{zlo}, {zhi}]"));
+    }
+    // x(z) is strictly increasing on the NASA SEM curve, so evaluate the two
+    // endpoints with outward-rounded log interpolation.
+    let lo = sem_x_scalar(Iv::exact(zlo), sem)?;
+    let hi = sem_x_scalar(Iv::exact(zhi), sem)?;
+    Ok(Iv::new(dn(lo.lo), up(hi.hi)))
+}
+
+// Convert one SATCAT median RCS (m^2) to a physical characteristic-length
+// interval (m) with the NASA SEM: scan the documented SSN radar wavelength
+// range with interval subdivision, include +/-3 dB RCS scatter, and apply the
+// SEM +/-10% calibration interval.
+fn sem_diameter_interval(rcs_raw: &str, sem: &SemTable) -> Result<Iv, String> {
+    let rcs = Iv::from_decimal(rcs_raw)?;
+    if !rcs.ok() || rcs.lo <= 0.0 {
+        return Err(format!("invalid RCS '{rcs_raw}'"));
+    }
+    let scatter = Iv::new(
+        Iv::from_decimal(&format!("{RCS_SCATTER_LO:.3}"))?.lo,
+        Iv::from_decimal(&format!("{RCS_SCATTER_HI:.3}"))?.hi,
+    );
+    let rcs_iv = rcs.mul(scatter);
+    let lam_lo = Iv::from_decimal(&format!("{RCS_WAVELENGTH_LO_M:.3}"))?;
+    let lam_hi = Iv::from_decimal(&format!("{RCS_WAVELENGTH_HI_M:.3}"))?;
+    let ratio = (lam_hi.hi / lam_lo.lo).powf(1.0 / SEM_LAMBDA_BINS as f64);
+    let mut bounds: Vec<f64> = Vec::with_capacity(SEM_LAMBDA_BINS + 1);
+    let mut lam = lam_lo.lo;
+    for k in 0..=SEM_LAMBDA_BINS {
+        if k == SEM_LAMBDA_BINS {
+            bounds.push(lam_hi.hi);
+        } else {
+            bounds.push(lam);
+        }
+        lam *= ratio;
+    }
+    for k in 1..=SEM_LAMBDA_BINS {
+        if !(bounds[k] > bounds[k - 1]) {
+            return Err("non-increasing SEM wavelength grid".into());
+        }
+    }
+    let mut dmin = f64::INFINITY;
+    let mut dmax = f64::NEG_INFINITY;
+    for k in 0..SEM_LAMBDA_BINS {
+        let la = Iv::new(dn(bounds[k]), up(bounds[k]));
+        let lb = Iv::new(dn(bounds[k + 1]), up(bounds[k + 1]));
+        let l2a = la.mul(la);
+        let l2b = lb.mul(lb);
+        let zlo = rcs_iv.lo / l2b.hi;
+        let zhi = rcs_iv.hi / l2a.lo;
+        let x = sem_x_interval(zlo, zhi, sem)?;
+        let lam_iv = Iv::new(la.lo, lb.hi);
+        let d = lam_iv.mul(x);
+        if !d.ok() || d.lo <= 0.0 {
+            return Err("invalid NASA SEM diameter interval".into());
+        }
+        if d.lo < dmin {
+            dmin = d.lo;
+        }
+        if d.hi > dmax {
+            dmax = d.hi;
+        }
+    }
+    let model = Iv::new(
+        Iv::from_decimal(&format!("{:.3}", 1.0 - SEM_MODEL_REL))?.lo,
+        Iv::from_decimal(&format!("{:.3}", 1.0 + SEM_MODEL_REL))?.hi,
+    );
+    let out = Iv::new(dn(dmin), up(dmax)).mul(model);
+    if !out.ok() || out.lo <= 0.0 {
+        return Err("invalid NASA SEM model diameter".into());
+    }
+    Ok(out)
+}
+
+fn gcat_scaled_dimension(v: Iv, flag: char) -> Result<Iv, String> {
+    let rel = if flag == '?' {
+        GCAT_GUESS_REL
+    } else {
+        GCAT_KNOWN_REL
+    };
+    let fac = Iv::new(
+        Iv::from_decimal(&format!("{:.3}", 1.0 - rel))?.lo,
+        Iv::from_decimal(&format!("{:.3}", 1.0 + rel))?.hi,
+    );
+    let out = v.mul(fac);
+    if !out.ok() || out.lo <= 0.0 || !out.hi.is_finite() {
+        return Err("invalid GCAT dimension interval".into());
+    }
+    Ok(out)
+}
+
+// Equivalent-area hard-body diameter for a payload box L x D x S.  The mean
+// projected area over isotropic directions is (L*D + L*S + D*S)/2, so
+// d_eq = 2*sqrt(A/pi).  Each dimension uses its own GCAT flag uncertainty.
+fn gcat_equivalent_diameter(row: &GcatRow) -> Result<Iv, String> {
+    if !(row.length.lo > 0.0 && row.diameter.lo > 0.0 && row.span.lo > 0.0) {
+        return Err(format!(
+            "GCAT payload {} has missing/zero dimensions",
+            row.gcat_type
+        ));
+    }
+    let l = gcat_scaled_dimension(row.length, row.lflag)?;
+    let d = gcat_scaled_dimension(row.diameter, row.dflag)?;
+    let s = gcat_scaled_dimension(row.span, row.sflag)?;
+    let area = l.mul(d).add(l.mul(s)).add(d.mul(s)).div(Iv::exact(2.0));
+    if !area.ok() || area.lo <= 0.0 || !area.hi.is_finite() {
+        return Err("invalid GCAT projected area interval".into());
+    }
+    let out = area.div(pi_iv()).sqrt().scale(2.0);
+    if !out.ok() || out.lo <= 0.0 || !out.hi.is_finite() {
+        return Err("invalid GCAT equivalent diameter interval".into());
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug)]
@@ -569,8 +1028,13 @@ fn rcs_evidence(
     if !(pair_q25 > 0.0 && pair_q25 <= pair_q75 && pair_q75.is_finite()) {
         return Err("invalid pairwise RCS diameter quantiles".into());
     }
-    // Scenario bracket: outward-padded deterministic empirical IQR.
-    let hbd_scenario = Iv::new(dn(pair_q25 * (1.0 - 1e-9)), up(pair_q75 * (1.0 + 1e-9)));
+    // Legacy global RCS sensitivity bracket: the collision hard-body
+    // diameter for two objects is the sum of their radii, i.e. half the sum
+    // of equivalent-area diameters; sigma = pi * hbd^2 = pi/4 * pair^2.
+    let hbd_scenario = Iv::new(
+        dn(0.5 * pair_q25 * (1.0 - 1e-9)),
+        up(0.5 * pair_q75 * (1.0 + 1e-9)),
+    );
     let sigma_scenario = pi_iv().mul(hbd_scenario).mul(hbd_scenario);
     if !hbd_scenario.ok() || !sigma_scenario.ok() || sigma_scenario.lo <= 0.0 {
         return Err("invalid RCS HBD scenario interval".into());
@@ -619,7 +1083,7 @@ fn build_profile(catalog: &[Sat]) -> Result<(Vec<ProfilePoint>, usize, usize), S
             return Err(format!("invalid initial population in shell {i}"));
         }
         out.push(ProfilePoint {
-            density_km3: *dens,
+            altitude_km: *alt,
             vrel_km_s: vrel,
             initial_population: n0,
         });
@@ -627,62 +1091,189 @@ fn build_profile(catalog: &[Sat]) -> Result<(Vec<ProfilePoint>, usize, usize), S
     Ok((out, in_shell, bins.len()))
 }
 
-fn build_transport(
+// Shared quadratic-map collision coefficients.
+//
+// Per-shell measured collision cross-section sigma_j, relative speed v_j and
+// shell volume V_j define the per-object collision rate per year
+//   lambda_j = (n_j / V_j) * sigma_j * v_j * year * 1e-6
+// with SI conversion (km^-3 -> m^-3, km/s -> m/s).  Total collisions per year
+// in shell j are 0.5 * c_j * n_j^2, where c_j = sigma_j*v_j*year*1e-6/V_j.
+// Each collision removes two objects (loss c_j*n_j^2) and produces yield Y
+// fragments, distributed 0.70 to the source shell and 0.15 to each neighbour
+// (0.85 at the two boundary shells).  The yearly map is therefore quadratic
+// in the shell populations, not a fixed linear transport matrix:
+//   n_i' = n_i + q_self_i n_i^2 + q_adj_{i-1} n_{i-1}^2 + q_adj_{i+1} n_{i+1}^2.
+fn build_collision_q(
     prof: &[ProfilePoint],
-    sigma: Iv,
+    sigmas: &[Iv],
     yield_iv: Iv,
-) -> Result<Vec<Vec<Iv>>, String> {
+) -> Result<(Vec<Iv>, Vec<Iv>), String> {
+    if sigmas.len() != prof.len() {
+        return Err(format!(
+            "per-shell sigma length {} != profile length {}",
+            sigmas.len(),
+            prof.len()
+        ));
+    }
+    if !yield_iv.ok() || yield_iv.lo < 0.0 {
+        return Err("invalid nonlinear yield interval".into());
+    }
     let n = prof.len();
     let year = Iv::exact(SEC_PER_YEAR);
     let km3_to_m3 = Iv::from_decimal("1e-9")?;
     let m_per_km = Iv::exact(1000.0);
-    let one = Iv::one();
-    let half = Iv::exact(0.5);
     let w_same = Iv::from_decimal("0.70")?;
-    let w_adj = Iv::from_decimal("0.15")?;
     let w_edge = Iv::from_decimal("0.85")?;
-    let mut p = vec![vec![Iv::zero(); n]; n];
-
+    let w_adj = Iv::from_decimal("0.15")?;
+    let half = Iv::exact(0.5);
+    let mut q_self = Vec::with_capacity(n);
+    let mut q_adj = Vec::with_capacity(n);
     for j in 0..n {
-        let r = prof[j]
-            .density_km3
-            .mul(km3_to_m3)
-            .mul(sigma)
-            .mul(prof[j].vrel_km_s.mul(m_per_km))
-            .mul(year);
-        if !r.ok() || r.lo < 0.0 || r.hi >= 0.5 {
-            return Err(format!("invalid collision rate interval in shell {j}: {r:?}"));
+        let vol = shell_volume_iv(prof[j].altitude_km)?;
+        if !vol.ok() || vol.lo <= 0.0 {
+            return Err(format!("invalid nonlinear shell volume in shell {j}"));
         }
-        // Loss: for every collision two objects are removed, i.e. one loss per
-        // object in the shell per collision event; per-object rate r_j.
-        p[j][j] = one.sub(r);
-        let frag = yield_iv.mul(half).mul(r);
-        if !frag.ok() || frag.lo < 0.0 {
+        let c = sigmas[j]
+            .mul(prof[j].vrel_km_s)
+            .mul(m_per_km)
+            .mul(km3_to_m3)
+            .mul(year)
+            .div(vol);
+        if !c.ok() || c.lo <= 0.0 {
+            return Err(format!("invalid nonlinear rate coefficient in shell {j}: {c:?}"));
+        }
+        let ws = if j == 0 || j + 1 == n { w_edge } else { w_same };
+        let factor = yield_iv.mul(ws).mul(half).sub(Iv::one());
+        let qs = c.mul(factor);
+        let qa = c.mul(yield_iv).mul(w_adj).mul(half);
+        if !qs.ok() || !qs.hi.is_finite() || !qa.ok() || qa.lo < 0.0 || !qa.hi.is_finite() {
             return Err(format!(
-                "invalid fragment source interval in shell {j}: r={r:?} yield={yield_iv:?} half={half:?} frag={frag:?}"
+                "invalid fragmentation coefficients in shell {j}: q_self={qs:?} q_adj={qa:?}"
             ));
         }
-        if j == 0 {
-            p[j][j] = p[j][j].add(frag.mul(w_edge));
-            p[1][j] = p[1][j].add(frag.mul(w_adj));
-        } else if j == n - 1 {
-            p[j][j] = p[j][j].add(frag.mul(w_edge));
-            p[n - 2][j] = p[n - 2][j].add(frag.mul(w_adj));
-        } else {
-            p[j][j] = p[j][j].add(frag.mul(w_same));
-            p[j - 1][j] = p[j - 1][j].add(frag.mul(w_adj));
-            p[j + 1][j] = p[j + 1][j].add(frag.mul(w_adj));
+        q_self.push(qs);
+        q_adj.push(qa);
+    }
+    Ok((q_self, q_adj))
+}
+
+// True tangent linearization (Jacobian) of the quadratic shell map at the
+// initial population n0:  d n'_i / d n_j = delta_ij + 2 q_self_i n0_i on the
+// diagonal, with 2 q_adj_j n0_j on the two adjacent rows of column j.  The
+// matrix is nonnegative for the calibrated yields; nonnegative entries are
+// verified here so the Perron-Frobenius certificate applies.
+fn build_tangent_jacobian(
+    prof: &[ProfilePoint],
+    sigmas: &[Iv],
+    yield_iv: Iv,
+    n0: &[Iv],
+) -> Result<Vec<Vec<Iv>>, String> {
+    let (q_self, q_adj) = build_collision_q(prof, sigmas, yield_iv)?;
+    let m = n0.len();
+    if q_self.len() != m || q_adj.len() != m {
+        return Err("tangent Jacobian shell dimension mismatch".into());
+    }
+    let two = Iv::exact(2.0);
+    let mut jac = vec![vec![Iv::zero(); m]; m];
+    for k in 0..m {
+        if !n0[k].ok() || n0[k].lo < 0.0 {
+            return Err(format!("invalid initial population in tangent column {k}"));
+        }
+        jac[k][k] = Iv::one().add(two.mul(q_self[k]).mul(n0[k]));
+        let off = two.mul(q_adj[k]).mul(n0[k]);
+        if k > 0 {
+            jac[k - 1][k] = jac[k - 1][k].add(off);
+        }
+        if k + 1 < m {
+            jac[k + 1][k] = jac[k + 1][k].add(off);
         }
     }
-    for i in 0..n {
-        for j in 0..n {
-            let e = p[i][j];
+    for i in 0..m {
+        for j in 0..m {
+            let e = jac[i][j];
             if !e.ok() || e.lo < 0.0 {
-                return Err(format!("invalid/nonnegative transport entry ({i},{j}): {e:?}"));
+                return Err(format!("nonnegative tangent Jacobian required at ({i},{j}): {e:?}"));
             }
         }
     }
-    Ok(p)
+    Ok(jac)
+}
+
+// Fully nonlinear quadratic shell-fragmentation map.
+// For the calibrated yield interval Y >= 1993, q_self_i and q_adj_j are
+// strictly positive, so the map is coordinatewise nondecreasing on the
+// nonnegative orthant.  This makes endpoint interval iteration monotone and
+// gives rigorous lower/upper population bounds for every coefficient and
+// initial population in the declared uncertainty boxes.
+fn build_nonlinear_q(
+    prof: &[ProfilePoint],
+    sigmas: &[Iv],
+    yield_iv: Iv,
+) -> Result<(Vec<Iv>, Vec<Iv>), String> {
+    let (q_self, q_adj) = build_collision_q(prof, sigmas, yield_iv)?;
+    for j in 0..q_self.len() {
+        if q_self[j].lo <= 0.0 || q_adj[j].lo <= 0.0 {
+            return Err(format!(
+                "nonlinear fragmentation map is not coordinatewise monotone in shell {j}: q_self={:?} q_adj={:?}",
+                q_self[j], q_adj[j]
+            ));
+        }
+    }
+    Ok((q_self, q_adj))
+}
+
+fn nonlinear_step(q_self: &[Iv], q_adj: &[Iv], n: &[Iv]) -> Result<Vec<Iv>, String> {
+    let m = n.len();
+    if q_self.len() != m || q_adj.len() != m {
+        return Err("nonlinear shell dimension mismatch".into());
+    }
+    let mut out = n.to_vec();
+    for j in 0..m {
+        let sq = n[j].mul(n[j]);
+        out[j] = out[j].add(q_self[j].mul(sq));
+        if j > 0 {
+            out[j - 1] = out[j - 1].add(q_adj[j].mul(sq));
+        }
+        if j + 1 < m {
+            out[j + 1] = out[j + 1].add(q_adj[j].mul(sq));
+        }
+    }
+    for (i, v) in out.iter().enumerate() {
+        if !v.ok() || v.lo < 0.0 || !v.hi.is_finite() {
+            return Err(format!("nonlinear population invalid/overflow in shell {i}: {v:?}"));
+        }
+    }
+    Ok(out)
+}
+
+fn nonlinear_collapse_bracket(
+    q_self: &[Iv],
+    q_adj: &[Iv],
+    n0: &[Iv],
+    threshold: f64,
+) -> Result<(usize, usize, Vec<(usize, f64, f64)>), String> {
+    let mut n = n0.to_vec();
+    let mut below_year = 0usize;
+    let mut checkpoints = Vec::new();
+    for t in 1..=MAX_COLLAPSE_YEARS {
+        n = nonlinear_step(&q_self, &q_adj, &n)?;
+        let total = total_population(&n)?;
+        if total.hi < threshold {
+            below_year = t;
+        }
+        if total.lo > threshold {
+            if t < below_year {
+                return Err("non-monotone nonlinear collapse bracket".into());
+            }
+            return Ok((below_year, t, checkpoints));
+        }
+        if [1usize, 2, 3, 5].contains(&t) {
+            checkpoints.push((t, total.lo, total.hi));
+        }
+    }
+    Err(format!(
+        "nonlinear collapse threshold not certified within {MAX_COLLAPSE_YEARS} years"
+    ))
 }
 
 // Positive Perron vector approximation for a nonnegative point matrix via
@@ -690,75 +1281,55 @@ fn build_transport(
 // vector; the final bounds are evaluated with outward-rounded intervals).
 fn power_vector(mat: &[Vec<f64>]) -> Result<Vec<f64>, String> {
     let n = mat.len();
-    // Binary matrix powering: after 24 squarings we apply P^(2^24), which
-    // converges to the Perron right eigenvector even for strongly varying
-    // shell diagonal entries.  Every intermediate matrix is nonnegative and
-    // normalized by its largest entry to avoid overflow.  The vector is only
-    // a test vector for Collatz-Wielandt; all final ratio bounds are evaluated
-    // with outward-rounded interval arithmetic.
-    let mut b = mat.to_vec();
-    for _ in 0..24 {
-        let mut c = vec![vec![0.0f64; n]; n];
+    if n == 0 {
+        return Err("empty power matrix".into());
+    }
+    // Standard positive power iteration.  The vector is only a test vector for
+    // Collatz-Wielandt; every reported ratio is evaluated with outward-rounded
+    // interval arithmetic.  Starting from all ones keeps every component
+    // strictly positive without a tiny sentinel.
+    let mut v = vec![1.0 / n as f64; n];
+    let mut lambda = 1.0f64;
+    for it in 0..20000usize {
+        let mut next = vec![0.0f64; n];
         for i in 0..n {
-            for k in 0..n {
-                let aik = b[i][k];
-                if aik == 0.0 {
-                    continue;
-                }
-                for j in 0..n {
-                    let bkj = b[k][j];
-                    if bkj != 0.0 {
-                        c[i][j] += aik * bkj;
-                    }
-                }
-            }
-        }
-        let mut mx = 0.0f64;
-        for i in 0..n {
+            let mut s = 0.0f64;
             for j in 0..n {
-                if c[i][j] < 0.0 || !c[i][j].is_finite() {
-                    return Err("power matrix became invalid".into());
+                let a = mat[i][j];
+                if !a.is_finite() || a < 0.0 {
+                    return Err("power vector: invalid nonnegative matrix entry".into());
                 }
-                if c[i][j] > mx {
-                    mx = c[i][j];
-                }
+                s += a * v[j];
             }
+            if !s.is_finite() || s < 0.0 {
+                return Err("power vector: invalid product component".into());
+            }
+            next[i] = s;
         }
-        if !mx.is_finite() || mx <= 0.0 {
-            return Err("power matrix vanished".into());
+        let total: f64 = next.iter().sum();
+        if !total.is_finite() || total <= 0.0 {
+            return Err("power vector failed: nonpositive total".into());
         }
+        lambda = total;
+        let mut mx_change = 0.0f64;
         for i in 0..n {
-            for j in 0..n {
-                c[i][j] /= mx;
+            let vn = next[i] / total;
+            let ch = (vn - v[i]).abs();
+            if ch > mx_change {
+                mx_change = ch;
             }
+            next[i] = vn;
         }
-        b = c;
-    }
-    let mut v = vec![0.0f64; n];
-    for i in 0..n {
-        let mut s = 0.0f64;
-        for j in 0..n {
-            s += b[i][j];
+        v = next;
+        if mx_change < 1e-14 && it > 20 {
+            break;
         }
-        v[i] = s;
     }
-    let total: f64 = v.iter().sum();
-    if !total.is_finite() || total <= 0.0 {
-        return Err("power vector failed: nonpositive total".into());
+    if !lambda.is_finite() || lambda <= 0.0 {
+        return Err("power vector failed: invalid eigenvalue scale".into());
     }
-    for x in v.iter_mut() {
-        *x /= total;
-    }
-    if v.iter().any(|x| !x.is_finite()) {
-        return Err("power vector failed: non-finite component".into());
-    }
-    // Extremely small components can underflow after powering; keep the test
-    // vector strictly positive with a tiny sentinel.  Collatz-Wielandt still
-    // applies to any strictly positive vector.
-    for x in v.iter_mut() {
-        if *x <= 0.0 {
-            *x = 1e-300;
-        }
+    if v.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+        return Err("power vector failed: non-positive/non-finite component".into());
     }
     Ok(v)
 }
@@ -918,6 +1489,60 @@ fn exact_collatz_bounds(
     Ok((lo, hi))
 }
 
+// Valid lower bound on rho(P_lo): for a nonnegative matrix, rho is monotone in
+// the entries, so rho(P_lo) >= rho(P_lo[S,S]) for every principal submatrix S,
+// and rho(P_lo[S,S]) >= min row sum of that block.  This supplies a strong
+// lower bound for localized growth peaks where the full Perron right vector
+// has very small remote-shell tails.
+fn principal_block_lower(p_lo: &[Vec<f64>]) -> Result<f64, String> {
+    let n = p_lo.len();
+    if n == 0 {
+        return Err("empty principal block matrix".into());
+    }
+    let mut best: Option<Dyadic> = None;
+    for bs in 1..=4usize {
+        if bs > n {
+            continue;
+        }
+        for s in 0..=n - bs {
+            let mut min_row: Option<Dyadic> = None;
+            for i in s..s + bs {
+                let mut sum = Dyadic::zero();
+                for j in s..s + bs {
+                    let a = p_lo[i][j];
+                    if !a.is_finite() || a < 0.0 {
+                        return Err("principal block: invalid nonnegative entry".into());
+                    }
+                    let ad = f64_to_dyadic(a)?;
+                    sum = sum.add_exact(&ad);
+                }
+                let better = match &min_row {
+                    None => true,
+                    Some(cur) => sum.cmp_val(cur) == Ordering::Less,
+                };
+                if better {
+                    min_row = Some(sum);
+                }
+            }
+            if let Some(mrow) = min_row {
+                let better = match &best {
+                    None => true,
+                    Some(cur) => mrow.cmp_val(cur) == Ordering::Greater,
+                };
+                if better {
+                    best = Some(mrow);
+                }
+            }
+        }
+    }
+    let b = best.ok_or_else(|| "invalid principal-block lower bound".to_string())?;
+    let out = dyadic_to_f64_down(&b);
+    if !(out.is_finite() && out > 0.0) {
+        return Err("invalid principal-block lower bound".into());
+    }
+    Ok(out)
+}
+
 fn perron_collatz_bounds(p: &[Vec<Iv>]) -> Result<(f64, f64), String> {
     let n = p.len();
     let (p_lo, p_hi) = endpoint_matrices(p)?;
@@ -970,7 +1595,14 @@ fn perron_collatz_bounds(p: &[Vec<Iv>]) -> Result<(f64, f64), String> {
             "exact-dyadic Collatz bracket [{ex_lo:.15}, {ex_hi:.15}] is not inside f64 bracket [{rho_lo:.15}, {rho_hi:.15}]"
         ));
     }
-    Ok((ex_lo, ex_hi))
+    let principal_lo = principal_block_lower(&p_lo)?;
+    let lower = ex_lo.max(principal_lo);
+    if lower > ex_hi {
+        return Err(format!(
+            "principal-block lower bound {principal_lo:.15} exceeds Collatz upper bound {ex_hi:.15}"
+        ));
+    }
+    Ok((lower, ex_hi))
 }
 
 fn classify_rho(rho_lo: f64, rho_hi: f64) -> &'static str {
@@ -1186,16 +1818,289 @@ fn power_checkpoints(
 
 fn scenario_bracket(
     prof: &[ProfilePoint],
-    sigma: Iv,
+    sigmas: &[Iv],
     yield_iv: Iv,
     n0: &[Iv],
     threshold: f64,
 ) -> Result<(f64, f64, usize, usize), String> {
-    let p = build_transport(prof, sigma, yield_iv)?;
+    let p = build_tangent_jacobian(prof, sigmas, yield_iv, n0)?;
     let (rho_lo, rho_hi) = perron_collatz_bounds(&p)?;
     let (p_lo, p_hi) = endpoint_matrices(&p)?;
     let (cy_lo, cy_hi) = collapse_bracket_fixed(&p_lo, &p_hi, n0, threshold)?;
     Ok((rho_lo, rho_hi, cy_lo, cy_hi))
+}
+
+#[derive(Clone, Debug)]
+struct SizeEvidence {
+    gcat_rows: usize,
+    gcat_payloads: usize,
+    gcat_known: usize,
+    gcat_guessed: usize,
+    debris_rcs: usize,
+    debris_missing: usize,
+    debris_missing_local: usize,
+    debris_missing_global: usize,
+    debris_missing_lo: f64,
+    debris_missing_hi: f64,
+    payload_d_median: f64,
+    debris_d_q: [f64; 5],
+    sigma_min: f64,
+    sigma_max: f64,
+}
+
+fn size_stats(ds: &[Iv]) -> Result<(Iv, Iv), String> {
+    if ds.is_empty() {
+        return Err("empty size list".into());
+    }
+    let n = Iv::exact(ds.len() as f64);
+    let mut sum = Iv::zero();
+    let mut sum2 = Iv::zero();
+    for d in ds {
+        if !d.ok() || d.lo <= 0.0 {
+            return Err("invalid object characteristic length interval".into());
+        }
+        sum = sum.add(*d);
+        sum2 = sum2.add(d.mul(*d));
+    }
+    let mean = sum.div(n);
+    let mean2 = sum2.div(n);
+    if !mean.ok() || !mean2.ok() || mean.lo <= 0.0 || mean2.lo <= 0.0 {
+        return Err("invalid size mean/mean-square interval".into());
+    }
+    Ok((mean, mean2))
+}
+
+fn build_calibrated_sigmas(
+    prof: &[ProfilePoint],
+    catalog: &[Sat],
+    satcat: &BTreeMap<String, RcsRow>,
+    gcat: &BTreeMap<String, GcatRow>,
+    sem: &SemTable,
+) -> Result<(Vec<Iv>, SizeEvidence), String> {
+    #[derive(Clone, Copy)]
+    enum Cls {
+        Payload,
+        Debris,
+    }
+    let mut sizes: BTreeMap<String, (Cls, Iv)> = BTreeMap::new();
+    let mut payload_d: Vec<f64> = Vec::new();
+    let mut debris_d: Vec<f64> = Vec::new();
+    let mut debris_measured: Vec<Iv> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut gcat_payloads = 0usize;
+    let mut gcat_known = 0usize;
+    let mut gcat_guessed = 0usize;
+    let mut debris_rcs = 0usize;
+    for s in catalog {
+        let row = satcat
+            .get(&s.satnum)
+            .ok_or_else(|| format!("SATCAT RCS CSV missing catalog object {}", s.satnum))?;
+        if !gcat.contains_key(&s.satnum) {
+            return Err(format!("GCAT sizes CSV missing catalog object {}", s.satnum));
+        }
+        match row.object_type.as_str() {
+            "PAY" => {
+                let g = gcat.get(&s.satnum).unwrap();
+                let d_eq = gcat_equivalent_diameter(g)
+                    .map_err(|e| format!("payload {}: {e}", s.satnum))?;
+                if g.lflag == '?' || g.dflag == '?' || g.sflag == '?' {
+                    gcat_guessed += 1;
+                } else {
+                    gcat_known += 1;
+                }
+                gcat_payloads += 1;
+                payload_d.push(d_eq.mid());
+                sizes.insert(s.satnum.clone(), (Cls::Payload, d_eq));
+            }
+            "DEB" => {
+                if let Some(raw) = &row.rcs_raw {
+                    let d = sem_diameter_interval(raw, sem)
+                        .map_err(|e| format!("debris {}: {e}", s.satnum))?;
+                    debris_rcs += 1;
+                    debris_d.push(d.mid());
+                    debris_measured.push(d);
+                    sizes.insert(s.satnum.clone(), (Cls::Debris, d));
+                } else {
+                    missing.push(s.satnum.clone());
+                }
+            }
+            other => {
+                return Err(format!(
+                    "catalog object {} has unsupported SATCAT type '{other}'",
+                    s.satnum
+                ));
+            }
+        }
+    }
+    if gcat_payloads == 0 || debris_measured.is_empty() {
+        return Err("insufficient GCAT/RCS size data for calibrated model".into());
+    }
+    if gcat.len() != satcat.len() {
+        return Err(format!(
+            "GCAT rows {} != SATCAT rows {}",
+            gcat.len(),
+            satcat.len()
+        ));
+    }
+    let mut dmin = f64::INFINITY;
+    let mut dmax = f64::NEG_INFINITY;
+    for d in &debris_measured {
+        if d.lo < dmin {
+            dmin = d.lo;
+        }
+        if d.hi > dmax {
+            dmax = d.hi;
+        }
+    }
+    let missing_iv = Iv::new(dn(dmin), up(dmax));
+    let debris_missing = missing.len();
+
+    // 25 km shell bins and per-shell measured debris extent.
+    let mut bins: Vec<Vec<&Sat>> = vec![Vec::new(); prof.len()];
+    let mut shell_of: BTreeMap<String, usize> = BTreeMap::new();
+    for s in catalog {
+        if s.alt_km >= SHELL_MIN_KM
+            && s.alt_km < SHELL_MIN_KM + SHELL_STEP_KM * prof.len() as f64
+        {
+            let idx = ((s.alt_km - SHELL_MIN_KM) / SHELL_STEP_KM).floor() as usize;
+            if idx < bins.len() {
+                bins[idx].push(s);
+                shell_of.insert(s.satnum.clone(), idx);
+            }
+        }
+    }
+    let mut shell_bounds: Vec<Option<(f64, f64)>> = vec![None; prof.len()];
+    for j in 0..prof.len() {
+        for s in &bins[j] {
+            if let Some((Cls::Debris, d)) = sizes.get(&s.satnum) {
+                let mut b = shell_bounds[j].unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+                if d.lo < b.0 {
+                    b.0 = d.lo;
+                }
+                if d.hi > b.1 {
+                    b.1 = d.hi;
+                }
+                shell_bounds[j] = Some(b);
+            }
+        }
+    }
+    let mut debris_missing_local = 0usize;
+    let mut debris_missing_global = 0usize;
+    for id in missing {
+        let local = shell_of.get(&id).and_then(|&j| shell_bounds[j]);
+        let iv = if let Some((lo, hi)) = local {
+            debris_missing_local += 1;
+            Iv::new(dn(lo), up(hi))
+        } else {
+            debris_missing_global += 1;
+            missing_iv
+        };
+        sizes.insert(id, (Cls::Debris, iv));
+    }
+    if sizes.len() != catalog.len() {
+        return Err("size map does not cover catalog".into());
+    }
+
+    let mut all_debris: Vec<Iv> = Vec::new();
+    for s in catalog {
+        let (cls, d) = sizes[&s.satnum];
+        if let Cls::Debris = cls {
+            all_debris.push(d);
+        }
+    }
+    let (gd_mean, gd_mean2) = size_stats(&all_debris)?;
+    let mut sigmas: Vec<Iv> = Vec::with_capacity(prof.len());
+    let mut sigma_min = f64::INFINITY;
+    let mut sigma_max = f64::NEG_INFINITY;
+    for j in 0..prof.len() {
+        let mut pds: Vec<Iv> = Vec::new();
+        let mut dds: Vec<Iv> = Vec::new();
+        for s in &bins[j] {
+            let (cls, d) = sizes[&s.satnum];
+            match cls {
+                Cls::Payload => pds.push(d),
+                Cls::Debris => dds.push(d),
+            }
+        }
+        let np = pds.len() as f64;
+        let nd = dds.len() as f64;
+        let n_master = prof[j].initial_population;
+        if !n_master.ok() || n_master.lo <= 0.0 {
+            return Err(format!("non-positive MASTER-8 population in shell {j}"));
+        }
+        let tracked = np + nd;
+        let (wp, wb) = if tracked <= 0.0 {
+            (Iv::zero(), Iv::one())
+        } else {
+            let denom = Iv::new(n_master.lo.max(tracked), n_master.hi.max(tracked));
+            let wp_raw = Iv::exact(np).div(denom);
+            if !wp_raw.ok() {
+                return Err(format!("invalid shell population weights in shell {j}"));
+            }
+            // True payload share wp = np/max(n_master, tracked) is in [0, 1];
+            // intersect with [0, 1] to remove outward-rounding overshoot.
+            let wp = Iv::new(wp_raw.lo.max(0.0), wp_raw.hi.min(1.0));
+            let wb_lo = (1.0 - wp.hi).max(0.0);
+            let wb_hi = (1.0 - wp.lo).min(1.0);
+            let wb = Iv::new(dn(wb_lo).max(0.0), up(wb_hi).min(1.0));
+            (wp, wb)
+        };
+        if !wp.ok() || !wb.ok() || wp.lo < 0.0 || wb.lo < 0.0 || wp.hi > 1.0 || wb.hi > 1.0 {
+            return Err(format!("invalid shell population weights in shell {j}"));
+        }
+        let (p_mean, p_mean2) = if np > 0.0 {
+            size_stats(&pds)?
+        } else {
+            (Iv::zero(), Iv::zero())
+        };
+        let (d_mean, d_mean2) = if nd > 0.0 {
+            size_stats(&dds)?
+        } else {
+            (gd_mean, gd_mean2)
+        };
+        let e_d = p_mean.mul(wp).add(d_mean.mul(wb));
+        let e_d2 = p_mean2.mul(wp).add(d_mean2.mul(wb));
+        let sigma = pi_iv().scale(0.5).mul(e_d2.add(e_d.mul(e_d)));
+        if !sigma.ok() || sigma.lo <= 0.0 || !sigma.hi.is_finite() {
+            return Err(format!("invalid calibrated sigma in shell {j}: {sigma:?}"));
+        }
+        if sigma.lo < sigma_min {
+            sigma_min = sigma.lo;
+        }
+        if sigma.hi > sigma_max {
+            sigma_max = sigma.hi;
+        }
+        sigmas.push(sigma);
+    }
+    payload_d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    debris_d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let payload_d_median = quantile(&payload_d, 0.5);
+    let debris_q = [
+        quantile(&debris_d, 0.05),
+        quantile(&debris_d, 0.25),
+        quantile(&debris_d, 0.50),
+        quantile(&debris_d, 0.75),
+        quantile(&debris_d, 0.95),
+    ];
+    Ok((
+        sigmas,
+        SizeEvidence {
+            gcat_rows: gcat.len(),
+            gcat_payloads,
+            gcat_known,
+            gcat_guessed,
+            debris_rcs,
+            debris_missing,
+            debris_missing_local,
+            debris_missing_global,
+            debris_missing_lo: missing_iv.lo,
+            debris_missing_hi: missing_iv.hi,
+            payload_d_median,
+            debris_d_q: debris_q,
+            sigma_min,
+            sigma_max,
+        },
+    ))
 }
 
 fn main() {
@@ -1207,43 +2112,23 @@ fn main() {
 
 fn run() -> Result<(), String> {
     let rcs_invalid_rejected = validate_rcs_parser_selfcheck()?;
+    let gcat_invalid_rejected = validate_gcat_parser_selfcheck()?;
+    let sem_invalid_rejected = validate_sem_parser_selfcheck()?;
     let (catalog, raw_count, files) = load_catalog()?;
     if catalog.is_empty() {
         return Err("no TLEs parsed".into());
     }
     let (prof, in_shell, shell_count) = build_profile(&catalog)?;
-    let sigma = sigma_interval()?;
-    let yield_main = Iv::new(YIELD_LO, YIELD_HI);
-    let p_main = build_transport(&prof, sigma, yield_main)?;
-    let (rho_lo, rho_hi) = perron_collatz_bounds(&p_main)?;
-    let main_class = classify_rho(rho_lo, rho_hi);
-    if main_class == "undecided" {
-        return Err(format!(
-            "main rho interval [{rho_lo:.12}, {rho_hi:.12}] straddles 1; refusing to fake a decision"
-        ));
-    }
-    if rho_lo <= 0.0 {
-        return Err("nonpositive rho lower bound".into());
-    }
+    let (satcat, satcat_rows, satcat_with_rcs) = load_satcat_rcs()?;
+    let rcs = rcs_evidence(&catalog, &satcat, satcat_rows, satcat_with_rcs)?;
+    let gcat = load_gcat_sizes()?;
+    let sem = load_sem_table()?;
+    let (sigmas, size_ev) = build_calibrated_sigmas(&prof, &catalog, &satcat, &gcat, &sem)?;
 
     let n0: Vec<Iv> = prof.iter().map(|p| p.initial_population).collect();
     let tot0 = total_population(&n0)?;
     let nominal_total = tot0.mid();
     let threshold = 10.0 * nominal_total;
-    let (interval_collapse_lo, interval_collapse_hi) = collapse_bracket(&p_main, &n0, threshold)?;
-    let (main_lo, main_hi) = endpoint_matrices(&p_main)?;
-    let (collapse_lo, collapse_hi) = collapse_bracket_fixed(&main_lo, &main_hi, &n0, threshold)?;
-    // The fixed-endpoint power bound must enclose the (weaker) interval-matrix
-    // iteration bracket: it can only tighten, never contradict.
-    if collapse_lo < interval_collapse_lo || collapse_hi > interval_collapse_hi {
-        return Err(format!(
-            "fixed-power collapse bracket [{collapse_lo}, {collapse_hi}] is wider than interval bracket [{interval_collapse_lo}, {interval_collapse_hi}]"
-        ));
-    }
-
-    // Multi-year certified population checkpoints under the full interval family.
-    let checkpoint_years = [1usize, 10, 50, 100, 200, 500, 1000, 2000];
-    let checkpoints = power_checkpoints(&main_lo, &main_hi, &n0, &checkpoint_years)?;
 
     // Real breakup-event calibration evidence from the repository debris snapshots.
     let breakup_evidence = load_breakup_evidence()?;
@@ -1261,41 +2146,58 @@ fn run() -> Result<(), String> {
     if max_tracked as f64 >= YIELD_HI {
         return Err("observed breakup survivors do not tighten declared yield interval".into());
     }
-    let (cal_rho_lo, cal_rho_hi, cal_cy_lo, cal_cy_hi) =
-        scenario_bracket(&prof, sigma, calibrated_yield, &n0, threshold)?;
-    if classify_rho(cal_rho_lo, cal_rho_hi) != "growth" {
+
+    // MAIN MODEL: data-calibrated per-shell cross-sections from GCAT payload
+    // projected areas and NASA-SEM debris RCS calibration, with the observed
+    // lower-bound / declared-upper-bound yield interval.  The linear
+    // sensitivity layer is the true tangent Jacobian of the quadratic map at n0.
+    let p_main = build_tangent_jacobian(&prof, &sigmas, calibrated_yield, &n0)?;
+    let (rho_lo, rho_hi) = perron_collatz_bounds(&p_main)?;
+    let main_class = classify_rho(rho_lo, rho_hi);
+    if main_class == "undecided" {
         return Err(format!(
-            "calibrated scenario not growth certified: [{cal_rho_lo:.12}, {cal_rho_hi:.12}]"
+            "main rho interval [{rho_lo:.12}, {rho_hi:.12}] straddles 1; refusing to fake a decision"
         ));
     }
-    if cal_rho_lo < rho_lo || cal_rho_hi > rho_hi {
-        return Err("calibrated scenario rho bracket not tighter than declared envelope".into());
+    if rho_lo <= 0.0 {
+        return Err("nonpositive rho lower bound".into());
     }
-    if cal_cy_lo < collapse_lo || cal_cy_hi > collapse_hi {
-        return Err("calibrated scenario collapse bracket not tighter than declared envelope".into());
+    let (interval_collapse_lo, interval_collapse_hi) = collapse_bracket(&p_main, &n0, threshold)?;
+    let (main_lo, main_hi) = endpoint_matrices(&p_main)?;
+    let (collapse_lo, collapse_hi) = collapse_bracket_fixed(&main_lo, &main_hi, &n0, threshold)?;
+    if collapse_lo < interval_collapse_lo || collapse_hi > interval_collapse_hi {
+        return Err(format!(
+            "fixed-power collapse bracket [{collapse_lo}, {collapse_hi}] is wider than interval bracket [{interval_collapse_lo}, {interval_collapse_hi}]"
+        ));
+    }
+    let checkpoint_years = [1usize, 2, 3, 5, 10, 20, 50, 100];
+    let checkpoints = power_checkpoints(&main_lo, &main_hi, &n0, &checkpoint_years)?;
+    let (q_self, q_adj) = build_nonlinear_q(&prof, &sigmas, calibrated_yield)?;
+    let (nl_lo, nl_hi, nl_checkpoints) =
+        nonlinear_collapse_bracket(&q_self, &q_adj, &n0, threshold)?;
+    if nl_lo > nl_hi {
+        return Err("invalid nonlinear collapse bracket".into());
     }
 
-    // Real object-size evidence from the pinned CelesTrak SATCAT RCS extract.
-    let (satcat, satcat_rows, satcat_with_rcs) = load_satcat_rcs()?;
-    let rcs = rcs_evidence(&catalog, &satcat, satcat_rows, satcat_with_rcs)?;
+    // Conservative legacy sensitivity: uniform declared [0.10, 0.40] m HBD and
+    // [1000, 3000] yield, retained only as a sensitivity comparison.
+    let legacy_sigma = sigma_interval()?;
+    let legacy_sigmas = vec![legacy_sigma; prof.len()];
+    let legacy_yield = Iv::new(YIELD_LO, YIELD_HI);
+    let p_legacy = build_tangent_jacobian(&prof, &legacy_sigmas, legacy_yield, &n0)?;
+    let (env_rho_lo, env_rho_hi) = perron_collatz_bounds(&p_legacy)?;
+    let (env_lo_m, env_hi_m) = endpoint_matrices(&p_legacy)?;
+    let (env_cy_lo, env_cy_hi) = collapse_bracket_fixed(&env_lo_m, &env_hi_m, &n0, threshold)?;
+
+    // Legacy global RCS sensitivity (debris-only equivalent diameter IQR).
+    let rcs_sigmas = vec![rcs.sigma_scenario; prof.len()];
     let (rcs_rho_lo, rcs_rho_hi, rcs_cy_lo, rcs_cy_hi) =
-        scenario_bracket(&prof, rcs.sigma_scenario, calibrated_yield, &n0, threshold)?;
-    if classify_rho(rcs_rho_lo, rcs_rho_hi) != "growth" {
-        return Err(format!(
-            "RCS size scenario not growth certified: [{rcs_rho_lo:.12}, {rcs_rho_hi:.12}]"
-        ));
-    }
-    if rcs_rho_lo < rho_lo || rcs_rho_hi > rho_hi {
-        return Err("RCS size scenario rho bracket not tighter than declared envelope".into());
-    }
-    if rcs_cy_lo < collapse_lo || rcs_cy_hi > collapse_hi {
-        return Err("RCS size scenario collapse bracket not tighter than declared envelope".into());
-    }
+        scenario_bracket(&prof, &rcs_sigmas, calibrated_yield, &n0, threshold)?;
 
     // Sanity check: a non-fragmenting (decaying) scenario must be certified as
     // decay, so the classifier is not biased toward growth.
     let yield_decay = Iv::new(0.0, 0.0);
-    let p_decay = build_transport(&prof, sigma, yield_decay)?;
+    let p_decay = build_tangent_jacobian(&prof, &sigmas, yield_decay, &n0)?;
     let (d_lo, d_hi) = perron_collatz_bounds(&p_decay)?;
     if classify_rho(d_lo, d_hi) != "decay" {
         return Err(format!(
@@ -1307,7 +2209,7 @@ fn run() -> Result<(), String> {
     // interval straddle 1.  The classifier must reject it as undecided rather
     // than claiming growth or decay.
     let yield_perturbed = Iv::new(0.0, 10.0);
-    let p_perturbed = build_transport(&prof, sigma, yield_perturbed)?;
+    let p_perturbed = build_tangent_jacobian(&prof, &sigmas, yield_perturbed, &n0)?;
     let (q_lo, q_hi) = perron_collatz_bounds(&p_perturbed)?;
     let perturbed_class = classify_rho(q_lo, q_hi);
     let perturbed_rejected = perturbed_class == "undecided";
@@ -1319,8 +2221,22 @@ fn run() -> Result<(), String> {
 
     let growth = main_class == "growth";
     let decay = main_class == "decay";
-    if growth {
-        println!("kessler_model validated_master8_interval_transport");
+    if !growth && !decay {
+        return Err("main classification not growth or decay".into());
+    }
+    {
+        println!("kessler_model validated_master8_nonlinear_quadratic_fragmentation_calibrated_per_shell_cross_sections");
+        println!("kessler_nonlinear_model quadratic_shell_fragmentation_monotone_interval_endpoint");
+        println!("kessler_nonlinear_collision_terms quadratic_population_n_squared");
+        println!("kessler_nonlinear_yield_interval {} {}", calibrated_yield.lo, calibrated_yield.hi);
+        println!("kessler_nonlinear_collapse_year_lo {}", nl_lo);
+        println!("kessler_nonlinear_collapse_year_hi {}", nl_hi);
+        println!("kessler_nonlinear_growth_certified 1");
+        println!("kessler_linear_model tangent_jacobian_of_nonlinear_shell_map_at_initial_population");
+        println!("kessler_linear_model_scope true_tangent_jacobian_at_n0");
+        for (year, lo, hi) in &nl_checkpoints {
+            println!("kessler_nonlinear_population_year {year} {lo:.6} {hi:.6}");
+        }
         println!("kessler_master8_profile data/catalog/master8_2026_gt10cm_density.csv");
         println!("kessler_master8_points {}", prof.len());
         println!("kessler_catalog_files {files}");
@@ -1331,8 +2247,45 @@ fn run() -> Result<(), String> {
         println!("kessler_shell_step_km {:.1}", SHELL_STEP_KM);
         println!("kessler_density_uncertainty_pct 2");
         println!("kessler_velocity_uncertainty_pct 1");
-        println!("kessler_sigma_interval_m2 {:.12} {:.12}", sigma.lo, sigma.hi);
-        println!("kessler_yield_interval {:.0} {:.0}", YIELD_LO, YIELD_HI);
+        println!("kessler_size_gcat_source data/catalog/gcat_sizes.csv");
+        println!("kessler_size_sem_source data/catalog/nasa_sem_mie.csv");
+        println!("kessler_size_rcs_source data/catalog/satcat_rcs.csv");
+        println!("kessler_gcat_rows {}", size_ev.gcat_rows);
+        println!("kessler_gcat_payloads {}", size_ev.gcat_payloads);
+        println!("kessler_gcat_known {}", size_ev.gcat_known);
+        println!("kessler_gcat_guessed {}", size_ev.gcat_guessed);
+        println!("kessler_sem_debris_rcs {}", size_ev.debris_rcs);
+        println!("kessler_sem_debris_missing {}", size_ev.debris_missing);
+        println!("kessler_sem_debris_missing_shell_local {}", size_ev.debris_missing_local);
+        println!("kessler_sem_debris_missing_global {}", size_ev.debris_missing_global);
+        println!(
+            "kessler_sem_debris_missing_range_m {:.9} {:.9}",
+            size_ev.debris_missing_lo, size_ev.debris_missing_hi
+        );
+        println!("kessler_sem_points {}", sem.x.len());
+        println!(
+            "kessler_gcat_payload_d_eq_median_m {:.6}",
+            size_ev.payload_d_median
+        );
+        println!(
+            "kessler_sem_debris_d_eq_m {:.6} {:.6} {:.6} {:.6} {:.6}",
+            size_ev.debris_d_q[0],
+            size_ev.debris_d_q[1],
+            size_ev.debris_d_q[2],
+            size_ev.debris_d_q[3],
+            size_ev.debris_d_q[4]
+        );
+        println!(
+            "kessler_sigma_m2_min_max {:.12} {:.12}",
+            size_ev.sigma_min, size_ev.sigma_max
+        );
+        println!("kessler_size_scope gcat_projected_area_equivalent_diameter_per_dimension_flags_plus_nasa_sem_rcs_per_shell");
+        println!("kessler_gcat_invalid_rejected {gcat_invalid_rejected}");
+        println!("kessler_sem_invalid_rejected {sem_invalid_rejected}");
+        println!("kessler_yield_interval {} {:.0}", max_tracked, YIELD_HI);
+        println!("kessler_yield_lower_source observed_max_tracked_breakup_survivors");
+        println!("kessler_yield_upper_source declared_cap_3000");
+        println!("kessler_declared_yield_interval {:.0} {:.0}", YIELD_LO, YIELD_HI);
         println!("kessler_coupling_same 0.70");
         println!("kessler_coupling_adjacent 0.15");
         println!("kessler_initial_population_lo {:.6}", tot0.lo);
@@ -1341,6 +2294,7 @@ fn run() -> Result<(), String> {
         println!("kessler_collatz_positive_vector 1");
         println!("kessler_exact_dyadic_backend 1");
         println!("kessler_exact_collatz_crosscheck 1");
+        println!("kessler_rho_lower_method max_exact_dyadic_collatz_principal_block_4x4");
         println!("kessler_rho_lo {:.12}", rho_lo);
         println!("kessler_rho_hi {:.12}", rho_hi);
         println!("kessler_growth_certified {}", if growth { 1 } else { 0 });
@@ -1356,11 +2310,16 @@ fn run() -> Result<(), String> {
         }
         println!("kessler_observed_max_tracked_fragments {max_tracked}");
         println!("kessler_calibrated_yield_interval {} {:.0}", max_tracked, YIELD_HI);
-        println!("kessler_calibrated_scenario_scope observed_surviving_tracked_fragments_lower_bound");
-        println!("kessler_calibrated_rho_lo {cal_rho_lo:.12}");
-        println!("kessler_calibrated_rho_hi {cal_rho_hi:.12}");
-        println!("kessler_calibrated_collapse_year_lo {cal_cy_lo}");
-        println!("kessler_calibrated_collapse_year_hi {cal_cy_hi}");
+        println!("kessler_calibrated_scenario_scope main_calibrated_data_model_observed_lower_bound_declared_upper_bound");
+        println!("kessler_calibrated_rho_lo {rho_lo:.12}");
+        println!("kessler_calibrated_rho_hi {rho_hi:.12}");
+        println!("kessler_calibrated_collapse_year_lo {collapse_lo}");
+        println!("kessler_calibrated_collapse_year_hi {collapse_hi}");
+        println!("kessler_legacy_envelope_rho_lo {env_rho_lo:.12}");
+        println!("kessler_legacy_envelope_rho_hi {env_rho_hi:.12}");
+        println!("kessler_legacy_envelope_collapse_year_lo {env_cy_lo}");
+        println!("kessler_legacy_envelope_collapse_year_hi {env_cy_hi}");
+        println!("kessler_legacy_envelope_scope declared_uniform_hbd_0.10_0.40_m_yield_1000_3000_sensitivity");
         println!("kessler_rcs_source data/catalog/satcat_rcs.csv");
         println!("kessler_rcs_catalog_rows {}", rcs.rows);
         println!("kessler_rcs_matched_objects {}", rcs.matched);
@@ -1388,7 +2347,7 @@ fn run() -> Result<(), String> {
             rcs.sigma_scenario.lo, rcs.sigma_scenario.hi
         );
         println!("kessler_rcs_invalid_rejected {rcs_invalid_rejected}");
-        println!("kessler_rcs_scenario_scope rcs_equivalent_area_diameter_debris_pair_iqr_not_physical_size_not_confidence_interval");
+        println!("kessler_rcs_scenario_scope rcs_equivalent_area_diameter_debris_pair_half_iqr_global_sensitivity");
         println!("kessler_rcs_scenario_rho_lo {rcs_rho_lo:.12}");
         println!("kessler_rcs_scenario_rho_hi {rcs_rho_hi:.12}");
         println!("kessler_rcs_scenario_collapse_year_lo {rcs_cy_lo}");
@@ -1413,21 +2372,6 @@ fn run() -> Result<(), String> {
             if perturbed_rejected { 1 } else { 0 }
         );
         println!("kessler_result ok");
-    } else {
-        // The main real-data model is expected to show growth under the
-        // declared interval calibration; if it does not, print an explicit
-        // undecided/decay result instead of forcing a growth claim.
-        println!("kessler_model validated_master8_interval_transport");
-        println!("kessler_shells {shell_count}");
-        println!("kessler_rho_lo {:.12}", rho_lo);
-        println!("kessler_rho_hi {:.12}", rho_hi);
-        println!("kessler_growth_certified 0");
-        println!("kessler_decay_certified {}", if decay { 1 } else { 0 });
-        if decay {
-            println!("kessler_result ok");
-        } else {
-            return Err("main classification not growth or decay".into());
-        }
     }
     Ok(())
 }

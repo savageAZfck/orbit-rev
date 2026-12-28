@@ -80,12 +80,32 @@ check_tool certified_fmm \
 check_tool kessler_equilibrium \
   "kessler_result ok" \
   "kessler_growth_certified 1" \
+  "kessler_nonlinear_growth_certified 1" \
+  "kessler_nonlinear_collapse_year_lo 1" \
+  "kessler_nonlinear_collapse_year_hi 3" \
+  "kessler_linear_model_scope true_tangent_jacobian_at_n0" \
+  "kessler_sem_debris_missing_shell_local 73" \
   "kessler_perturbed_straddle_rejected 1" \
-  "kessler_rcs_invalid_rejected 6"
+  "kessler_rcs_invalid_rejected 6" \
+  "kessler_gcat_invalid_rejected 7" \
+  "kessler_sem_invalid_rejected 6"
 check_tool recorded_od \
   "recorded_od_result ok" \
   "recorded_od_observations 56" \
-  "recorded_od_krawczyk_inclusion 1"
+  "recorded_od_krawczyk_inclusion 1" \
+  "recorded_od_station_coords_exact 1"
+check_tool recorded_radar \
+  "recorded_radar_result ok" \
+  "recorded_radar_observations_count 4" \
+  "recorded_radar_obs_within_sigma_box 1" \
+  "recorded_radar_interval_krawczyk_inclusion 1" \
+  "recorded_radar_krawczyk_observable_mode recorded_central_values"
+check_tool recorded_slr_full \
+  "recorded_slr_full_result ok" \
+  "recorded_slr_full_observations 179" \
+  "recorded_slr_full_obs_within_sigma_box 1" \
+  "recorded_slr_full_krawczyk_projected_normal_equations 1" \
+  "recorded_slr_full_interval_krawczyk_full_arc 1"
 check_tool certified_avoidance \
   "certified_avoidance_result ok"
 check_tool malicious_screen \
@@ -140,5 +160,5 @@ if grep -Eq 'wrong-key probes=[0-9]+ collisions=[1-9]' "$mp_enc"; then fail "enc
 grep -Fq "✓ pass — encrypted forward and backward evaluation hold" "$mp_enc" || fail "enc_rev forward/backward pass line missing"
 echo "PASS multiparty_screen offline: 13 encrypted fields, labels 60/14/27, miss^2=61<=64, enc_rev faithful=true inverse_labels=true wrong-key collisions=0, revcheck and rewind max|delta|=0"
 
-echo "PASS verify_audit: manifest, 6 structural netlists, Landauer certs, Verilog-vs-expected simulation and 9 bundled proof tools all verified offline"
+echo "PASS verify_audit: manifest, 6 structural netlists, Landauer certs, Verilog-vs-expected simulation and 11 bundled proof tools all verified offline"
 echo "== verify_audit PASS =="

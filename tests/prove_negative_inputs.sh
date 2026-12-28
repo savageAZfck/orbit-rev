@@ -22,7 +22,7 @@ build_tool() {
     }
 }
 for t in certified_od kessler_equilibrium certified_avoidance catalog_shards \
-         hifi_orbit crash_model certified_fe certified_fmm malicious_screen recorded_od; do
+         hifi_orbit crash_model certified_fe certified_fmm malicious_screen recorded_od recorded_radar recorded_slr_full; do
   build_tool "$t"
 done
 if [ -f "$ROOT/tools/certified_pc_screen.rs" ]; then
@@ -111,6 +111,18 @@ expect_fail kessler_satcat_rcs_nan "$KW" "$TMP/bin/kessler_equilibrium"
 rm -f "$KW/data/catalog/satcat_rcs.csv"
 expect_fail kessler_satcat_rcs_missing "$KW" "$TMP/bin/kessler_equilibrium"
 cp "$TMP/satcat_rcs.ok" "$KW/data/catalog/satcat_rcs.csv"
+cp "$KW/data/catalog/gcat_sizes.csv" "$TMP/gcat_sizes.ok"
+awk -F, 'BEGIN{OFS=","} NR==2{$3="NaN"} {print}' "$TMP/gcat_sizes.ok" > "$KW/data/catalog/gcat_sizes.csv"
+expect_fail kessler_gcat_sizes_nan "$KW" "$TMP/bin/kessler_equilibrium"
+rm -f "$KW/data/catalog/gcat_sizes.csv"
+expect_fail kessler_gcat_sizes_missing "$KW" "$TMP/bin/kessler_equilibrium"
+cp "$TMP/gcat_sizes.ok" "$KW/data/catalog/gcat_sizes.csv"
+cp "$KW/data/catalog/nasa_sem_mie.csv" "$TMP/nasa_sem.ok"
+awk -F, 'BEGIN{OFS=","} /^[0-9]/ && !done {$2="NaN"; done=1} {print}' "$TMP/nasa_sem.ok" > "$KW/data/catalog/nasa_sem_mie.csv"
+expect_fail kessler_nasa_sem_nan "$KW" "$TMP/bin/kessler_equilibrium"
+rm -f "$KW/data/catalog/nasa_sem_mie.csv"
+expect_fail kessler_nasa_sem_missing "$KW" "$TMP/bin/kessler_equilibrium"
+cp "$TMP/nasa_sem.ok" "$KW/data/catalog/nasa_sem_mie.csv"
 
 cp "$KW/data/debris_catalog/tle_fengyun-1c-debris.txt" "$TMP/fy1c.ok"
 rm -f "$KW/data/debris_catalog/tle_fengyun-1c-debris.txt"
@@ -219,6 +231,19 @@ expect_fail recorded_od_missing_observation "$RW" "$TMP/bin/recorded_od" "$TMP/n
 cp "$ROOT/data/observations/gracefo1_20260513.np2" "$TMP/tampered.np2"
 printf 'x' >> "$TMP/tampered.np2"
 expect_fail recorded_od_tampered_observation "$RW" "$TMP/bin/recorded_od" "$TMP/tampered.np2"
+
+# ------------------------------------------------------------ recorded_radar
+expect_fail recorded_radar_missing_observation "$RW" "$TMP/bin/recorded_radar" "$TMP/no-such-radar.csv"
+cp "$ROOT/data/observations/eiscat_proba1_20101201.csv" "$TMP/radar_tampered.csv"
+printf ' ' >> "$TMP/radar_tampered.csv"
+expect_fail recorded_radar_tampered_observation "$RW" "$TMP/bin/recorded_radar" "$TMP/radar_tampered.csv"
+
+# ------------------------------------------------------------ recorded_slr_full
+expect_fail recorded_slr_full_missing_files "$RW" "$TMP/bin/recorded_slr_full" "$TMP/no-such-slr-dir"
+mkdir -p "$TMP/slr_full"
+cp "$ROOT/data/observations/lageos1_20261225.np2" "$ROOT/data/observations/lageos1_20261226.np2" "$TMP/slr_full/"
+printf ' ' >> "$TMP/slr_full/lageos1_20261226.np2"
+expect_fail recorded_slr_full_tampered_file "$RW" "$TMP/bin/recorded_slr_full" "$TMP/slr_full"
 
 # ------------------------------------------- tools without external file input
 expect_builtin_negatives certified_fe "$TMP" "$TMP/bin/certified_fe" \

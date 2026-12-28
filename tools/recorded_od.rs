@@ -14,9 +14,11 @@
 //
 // Build: rustc -O --edition 2021 tools/recorded_od.rs -o build/recorded_od
 
+mod exact_dyadic;
 mod interval;
 mod sha256;
 
+use exact_dyadic::Dyadic;
 use interval::Iv;
 use std::fs;
 
@@ -44,26 +46,34 @@ const BOX_RADII: [f64; NSTATE] = [3.0, 3.0, 3.0, 0.02, 0.02, 0.02];
 struct Station {
     code: &'static str,
     id: &'static str,
-    ecef_km: [f64; 3],
+    ecef_km_str: [&'static str; 3],
 }
 
 const STATIONS: [Station; 3] = [
     Station {
         code: "SISL",
         id: "7838",
-        ecef_km: [-3822.388355, 3699.363566, 3507.573117],
+        ecef_km_str: ["-3822.388355", "3699.363566", "3507.573117"],
     },
     Station {
         code: "TKBL",
         id: "7306",
-        ecef_km: [-3961.641028, 3308.774456, 3734.291464],
+        ecef_km_str: ["-3961.641028", "3308.774456", "3734.291464"],
     },
     Station {
         code: "CHAL",
         id: "7237",
-        ecef_km: [-2674.387000, 3757.189000, 4391.508000],
+        ecef_km_str: ["-2674.387000", "3757.189000", "4391.508000"],
     },
 ];
+
+fn station_ecef_f64(s: usize) -> [f64; 3] {
+    [
+        STATIONS[s].ecef_km_str[0].parse().unwrap(),
+        STATIONS[s].ecef_km_str[1].parse().unwrap(),
+        STATIONS[s].ecef_km_str[2].parse().unwrap(),
+    ]
+}
 
 #[derive(Clone, Copy)]
 struct Obs {
@@ -158,18 +168,99 @@ fn station_eci_f64(s: usize, epoch_unix: f64) -> [f64; 3] {
     let jd = epoch_unix / 86400.0 + 2440587.5;
     let th = gmst_rad(jd);
     let (ct, st) = (th.cos(), th.sin());
-    let p = STATIONS[s].ecef_km;
+    let p = station_ecef_f64(s);
     [ct * p[0] - st * p[1], st * p[0] + ct * p[1], p[2]]
 }
 
+fn ex_dec(s: &str) -> exact_dyadic::Iv {
+    exact_dyadic::parse_decimal_iv(s).expect("exact station decimal literal")
+}
+
+fn ex_point_f64(x: f64) -> exact_dyadic::Iv {
+    exact_dyadic::Iv::point(Dyadic::from_f64(x).expect("finite f64"))
+}
+
+fn f64_next_down(x: f64) -> f64 {
+    if x.is_nan() || x == f64::NEG_INFINITY {
+        return x;
+    }
+    if x == 0.0 {
+        return -f64::from_bits(1);
+    }
+    if x > 0.0 {
+        f64::from_bits(x.to_bits() - 1)
+    } else {
+        f64::from_bits(x.to_bits() + 1)
+    }
+}
+
+fn f64_next_up(x: f64) -> f64 {
+    if x.is_nan() || x == f64::INFINITY {
+        return x;
+    }
+    if x == 0.0 {
+        return f64::from_bits(1);
+    }
+    if x > 0.0 {
+        f64::from_bits(x.to_bits() + 1)
+    } else {
+        f64::from_bits(x.to_bits() - 1)
+    }
+}
+
+// Exact nominal station ECI position from the decimal station reference-point
+// coordinates and the recorded_od GMST formula, using outward-rounded dyadics.
+fn station_eci_exact_nominal(s: usize, epoch_unix: f64) -> [exact_dyadic::Iv; 3] {
+    let jd = ex_point_f64(epoch_unix)
+        .div_pos(&exact_dyadic::Iv::from_i128(86400))
+        .add(&ex_dec("2440587.5"));
+    let dt = jd.sub(&ex_dec("2451545.0"));
+    let t = dt.div_pos(&ex_dec("36525.0"));
+    let t2 = t.mul(&t);
+    let t3 = t2.mul(&t);
+    let th_sec = ex_dec("67310.54841")
+        .add(&ex_dec("3164400184.812866").mul(&t))
+        .add(&ex_dec("0.093104").mul(&t2))
+        .sub(&ex_dec("6.2e-6").mul(&t3));
+    let theta = th_sec
+        .mul(&exact_dyadic::pi_interval())
+        .div_pos(&exact_dyadic::Iv::from_i128(43200));
+    let sin_th = theta.sin();
+    let cos_th = theta.cos();
+    let xe = ex_dec(STATIONS[s].ecef_km_str[0]);
+    let ye = ex_dec(STATIONS[s].ecef_km_str[1]);
+    let ze = ex_dec(STATIONS[s].ecef_km_str[2]);
+    [
+        cos_th.mul(&xe).sub(&sin_th.mul(&ye)),
+        sin_th.mul(&xe).add(&cos_th.mul(&ye)),
+        ze,
+    ]
+}
+
 fn station_eci_iv(s: usize, epoch_unix: f64, ut1_sigma_s: f64) -> [Iv; 3] {
-    let p = STATIONS[s].ecef_km;
+    let p = station_ecef_f64(s);
     let rho_xy = (p[0] * p[0] + p[1] * p[1]).sqrt();
     // Station reference-point uncertainty 0.001 km per axis plus the tangential
-    // displacement of a UT1 rotation error OMEGA * dt * rho_xy.
+    // displacement of a UT1 rotation error OMEGA * dt * rho_xy.  The exact
+    // decimal-source station ECI interval is enclosed with outward f64 rounding.
     let rad = 0.001 + OMEGA_EARTH * ut1_sigma_s * rho_xy + 1e-9;
-    let base = station_eci_f64(s, epoch_unix);
-    [0, 1, 2].map(|i| Iv::new(base[i] - rad, base[i] + rad))
+    let exact_nom = station_eci_exact_nominal(s, epoch_unix);
+    [0, 1, 2].map(|i| {
+        let lo = f64_next_down(exact_nom[i].lo.to_f64()) - rad;
+        let hi = f64_next_up(exact_nom[i].hi.to_f64()) + rad;
+        Iv::new(lo, hi)
+    })
+}
+
+fn station_exact_in_f64_box(s: usize, epoch_unix: f64, ut1_sigma_s: f64) -> bool {
+    let ex = station_eci_exact_nominal(s, epoch_unix);
+    let fv = station_eci_iv(s, epoch_unix, ut1_sigma_s);
+    (0..3).all(|i| {
+        let f = &fv[i];
+        let e = &ex[i];
+        e.lo.cmp_val(&Dyadic::from_f64(f.lo).unwrap()) != std::cmp::Ordering::Less
+            && e.hi.cmp_val(&Dyadic::from_f64(f.hi).unwrap()) != std::cmp::Ordering::Greater
+    })
 }
 
 fn deriv_f64(y: [f64; NSTATE]) -> [f64; NSTATE] {
@@ -693,6 +784,22 @@ fn run() -> Result<(), String> {
             obs.iter().filter(|o| o.station == s).count()
         );
     }
+    let mut station_coords_exact = true;
+    for o in &obs {
+        for s in 0..STATIONS.len() {
+            if !station_exact_in_f64_box(s, epoch_unix + o.t, 0.002) {
+                station_coords_exact = false;
+            }
+        }
+    }
+    println!("recorded_od_station_coords_exact {}", if station_coords_exact { 1 } else { 0 });
+    println!("recorded_od_station_source_decimal_strings 1");
+    // Negative control: a station point shifted by 1 km must lie outside the f64 box.
+    let ex0 = station_eci_exact_nominal(0, epoch_unix + obs[0].t);
+    let fv0 = station_eci_iv(0, epoch_unix + obs[0].t, 0.002);
+    let shifted_hi = ex0[0].lo.add_exact(&Dyadic::from_i128(1));
+    let neg_outside = shifted_hi.cmp_val(&Dyadic::from_f64(fv0[0].hi).unwrap()) == std::cmp::Ordering::Greater;
+    println!("recorded_od_station_containment_negative {}", if neg_outside { 1 } else { 0 });
     println!("recorded_od_observable one_way_range_km");
     println!("recorded_od_fit_method deterministic_gauss_newton_f64_two_body_j2");
     println!("recorded_od_fit_rms_km {:.9}", rms);
@@ -708,7 +815,7 @@ fn run() -> Result<(), String> {
     for i in 0..NSTATE {
         println!("recorded_od_k_box_{} [{:.12}, {:.12}]", i, k_box[i].lo, k_box[i].hi);
     }
-    println!("recorded_od_scope recorded_slr_ranges_not_radar;short_pass_range_only_two_body_j2_not_full_force");
+    println!("recorded_od_scope recorded_slr_ranges_not_radar;short_pass_range_only_two_body_j2_not_full_force;station_coords_decimal_exact");
     if !(obs_in_box && inclusion && contraction < 1.0) {
         return Err("Krawczyk inclusion or contraction failed".into());
     }

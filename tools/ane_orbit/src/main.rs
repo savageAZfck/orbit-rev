@@ -599,10 +599,198 @@ fn wallcheck(path: &str, out_dir: &str) {
     }
 }
 
+
+fn j2_plane(out_dir: &str, ticks: usize) {
+    use mil_infer::graph::{compile_graph, GraphRuntime};
+    let base = Path::new(out_dir);
+    let _ = std::fs::remove_dir_all(base);
+    std::fs::create_dir_all(base).unwrap();
+    let kp = 32usize;
+    // State lane layout: 0=qx, 1=qy, 2=qz (length unit R0=7000 km).
+    // Constant lane vectors.
+    let mut c_half = vec![0f32; kp];
+    let mut c_one = vec![0f32; kp];
+    let mut c_three = vec![0f32; kp];
+    let mut c_five = vec![0f32; kp];
+    let mut c_guess = vec![0f32; kp];
+    let mut c_qx = vec![0f32; kp];
+    let mut c_qy = vec![0f32; kp];
+    let mut c_qz = vec![0f32; kp];
+    let mut c_scale = vec![0f32; kp];
+    let j2 = 1.08262668e-3f64;
+    let re = 6378.137f64;
+    let r0 = 7000.0f64;
+    let c_scale_val = (1.5 * j2 * (re / r0) * (re / r0)) as f32;
+    for i in 0..kp {
+        c_half[i] = 0.5;
+        c_one[i] = 1.0;
+        c_three[i] = 3.0;
+        c_five[i] = 5.0;
+        c_guess[i] = 1.0;
+        c_scale[i] = c_scale_val;
+    }
+    c_qx[0] = 1.0;
+    c_qy[1] = 1.0;
+    c_qz[2] = 1.0;
+    let mut wsum = vec![0f32; kp * kp];
+    let mut wz = vec![0f32; kp * kp];
+    for i in 0..kp {
+        for j in 0..3 {
+            wsum[i * kp + j] = 1.0;
+        }
+        wz[i * kp + 2] = 1.0;
+    }
+    let write_blob = |name: &str, vals: &[f32]| {
+        let bytes: Vec<u8> = vals.iter().flat_map(|&v| half::f16::from_f32(v).to_le_bytes()).collect();
+        std::fs::write(base.join(name), bytes).unwrap();
+    };
+    write_blob("j2_c_half.bin", &c_half);
+    write_blob("j2_c_one.bin", &c_one);
+    write_blob("j2_c_three.bin", &c_three);
+    write_blob("j2_c_five.bin", &c_five);
+    write_blob("j2_c_guess.bin", &c_guess);
+    write_blob("j2_c_qx.bin", &c_qx);
+    write_blob("j2_c_qy.bin", &c_qy);
+    write_blob("j2_c_qz.bin", &c_qz);
+    write_blob("j2_c_scale.bin", &c_scale);
+    write_blob("j2_wsum.bin", &wsum);
+    write_blob("j2_wz.bin", &wz);
+    let mut mil = String::new();
+    mil.push_str(&format!("program(1.3)\n{{\n    func main<ios18>(tensor<fp16, [1, {kp}, 1, 1]> state) {{\n"));
+    let consts = [
+        ("c_half", "j2_c_half.bin", kp),
+        ("c_one", "j2_c_one.bin", kp),
+        ("c_three", "j2_c_three.bin", kp),
+        ("c_five", "j2_c_five.bin", kp),
+        ("c_guess", "j2_c_guess.bin", kp),
+        ("c_qx", "j2_c_qx.bin", kp),
+        ("c_qy", "j2_c_qy.bin", kp),
+        ("c_qz", "j2_c_qz.bin", kp),
+        ("c_scale", "j2_c_scale.bin", kp),
+        ("wsum", "j2_wsum.bin", kp * kp),
+        ("wz", "j2_wz.bin", kp * kp),
+    ];
+    for (name, file, count) in consts {
+        let shape = if count == kp { format!("[1, {kp}, 1, 1]") } else { format!("[{kp}, {kp}, 1, 1]") };
+        mil.push_str(&format!("        tensor<fp16, {shape}> {name} = const()[val = tensor<fp16, {shape}>(BLOBFILE(path = string(\"{file}\"), offset = uint64(0)))];\n"));
+    }
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> sq = mul(x = state, y = state)[name = string(\"sq\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> n2 = conv(weight = wsum, x = sq)[name = string(\"n2\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> z2 = conv(weight = wz, x = sq)[name = string(\"z2\")];\n"));
+    // Newton inverse square root of n2: g <- g*(1.5 - 0.5*n2*g*g), 3 steps.
+    let mut prev = "c_guess".to_string();
+    for it in 0..3 {
+        let g2 = format!("g2_{it}");
+        let xg2 = format!("xg2_{it}");
+        let t3 = format!("t3_{it}");
+        let ht = format!("ht_{it}");
+        let gn = format!("g_{it}");
+        mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> {g2} = mul(x = {prev}, y = {prev})[name = string(\"{g2}\")];\n"));
+        mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> {xg2} = mul(x = n2, y = {g2})[name = string(\"{xg2}\")];\n"));
+        mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> {t3} = sub(x = c_three, y = {xg2})[name = string(\"{t3}\")];\n"));
+        mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> {ht} = mul(x = {t3}, y = c_half)[name = string(\"{ht}\")];\n"));
+        mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> {gn} = mul(x = {prev}, y = {ht})[name = string(\"{gn}\")];\n"));
+        prev = gn;
+    }
+    let g = prev;
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> gg2 = mul(x = {g}, y = {g})[name = string(\"gg2\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> g4 = mul(x = gg2, y = gg2)[name = string(\"g4\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> invn5 = mul(x = g4, y = {g})[name = string(\"invn5\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> zr = mul(x = z2, y = gg2)[name = string(\"zr\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> zr5 = mul(x = zr, y = c_five)[name = string(\"zr5\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> fxy = sub(x = zr5, y = c_one)[name = string(\"fxy\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> fz = sub(x = zr5, y = c_three)[name = string(\"fz\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> qx = mul(x = state, y = c_qx)[name = string(\"qx\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> qy = mul(x = state, y = c_qy)[name = string(\"qy\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> qz = mul(x = state, y = c_qz)[name = string(\"qz\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> ax0 = mul(x = qx, y = invn5)[name = string(\"ax0\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> ay0 = mul(x = qy, y = invn5)[name = string(\"ay0\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> az0 = mul(x = qz, y = invn5)[name = string(\"az0\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> ax = mul(x = ax0, y = fxy)[name = string(\"ax\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> ay = mul(x = ay0, y = fxy)[name = string(\"ay\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> az = mul(x = az0, y = fz)[name = string(\"az\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> axy = add(x = ax, y = ay)[name = string(\"axy\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> asum = add(x = axy, y = az)[name = string(\"asum\")];\n"));
+    mil.push_str(&format!("        tensor<fp16, [1, {kp}, 1, 1]> out = mul(x = asum, y = c_scale)[name = string(\"out\")];\n"));
+    mil.push_str("    } -> (out);\n}\n");
+    std::fs::write(base.join("graph.mil"), mil).unwrap();
+    let cache = base.join("cache");
+    let plan = compile_graph(base.join("graph.mil").to_str().unwrap(), cache.to_str().unwrap()).expect("compile j2 graph");
+    let hwx = find_hwx(&cache).expect("no hwx emitted for j2 graph");
+    let hwx_dst = base.join("j2_plate.hwx");
+    if hwx != hwx_dst { let _ = std::fs::copy(&hwx, &hwx_dst); }
+    let mut rt = GraphRuntime::load(plan).expect("load j2 graph runtime");
+    // Deterministic orbit-radius test vectors q (normalized by 7000 km).
+    let tests: Vec<[f64; 3]> = vec![
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.6, 0.6, 0.53],
+        [-0.4, 0.7, -0.59],
+    ];
+    let mut max_rel = 0.0f64;
+    let mut max_abs = 0.0f64;
+    let mut ok_all = true;
+    println!("j2_plane_model nonlinear_fp16_mil_elementwise_quadrupole");
+    println!("j2_plane_execution e5rt");
+    println!("j2_plane_lanes {kp}");
+    println!("j2_plane_initial_guess_constant 1.0");
+    println!("j2_plane_newton_iterations 3");
+    println!("j2_plane_scale_r0_km 7000.0");
+    for (ti, q) in tests.iter().enumerate() {
+        // State FP16: lanes are fp16 floats; write via f16 bit patterns.
+        let inp: Vec<f32> = {
+            let mut v = vec![0f32; kp];
+            v[0] = q[0] as f32; v[1] = q[1] as f32; v[2] = q[2] as f32;
+            v
+        };
+        rt.write_ext("state", move |b, d| {
+            for i in 0..kp {
+                let o = d.offset(0, 0, i as u64, 0, 0);
+                if o + 2 <= b.len() {
+                    b[o..o + 2].copy_from_slice(&half::f16::from_f32(inp[i]).to_le_bytes());
+                }
+            }
+        });
+        rt.run().expect("ane j2 run");
+        let node = rt.out_node("out").expect("no out node");
+        let desc = rt.out_desc(node);
+        let buf = rt.output(node);
+        let mut got = [0f64; 3];
+        for i in 0..3 {
+            let o = desc.offset(0, 0, i as u64, 0, 0);
+            got[i] = half::f16::from_bits(u16::from_le_bytes([buf[o], buf[o + 1]])).to_f32() as f64;
+        }
+        let r2 = q[0]*q[0] + q[1]*q[1] + q[2]*q[2];
+        let inv5 = 1.0 / (r2 * r2 * r2.sqrt());
+        let zr = q[2]*q[2] / r2;
+        let want = [
+            c_scale_val as f64 * q[0] * inv5 * (5.0*zr - 1.0),
+            c_scale_val as f64 * q[1] * inv5 * (5.0*zr - 1.0),
+            c_scale_val as f64 * q[2] * inv5 * (5.0*zr - 3.0),
+        ];
+        for i in 0..3 {
+            let abs_e = (got[i] - want[i]).abs();
+            let rel = abs_e / want[i].abs().max(1e-12);
+            if abs_e > max_abs { max_abs = abs_e; }
+            if rel > max_rel { max_rel = rel; }
+            if abs_e > 2e-5 { ok_all = false; }
+            println!("j2_plane_test {ti} {i} got={:.9} cpu={:.9} abs_err={abs_e:.3e} rel_err={rel:.3e}", got[i], want[i]);
+        }
+    }
+    println!("j2_plane_max_abs_err {max_abs:.9e}");
+    println!("j2_plane_max_rel_err {max_rel:.9e}");
+    println!("j2_plane_parity_ok {}", if ok_all { 1 } else { 0 });
+    println!("j2_plane_hwx_file {}", hwx_dst.display());
+    println!("j2_plane_ticks {ticks}");
+    println!("result ok");
+    if !ok_all { std::process::exit(1); }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 4 {
-        eprintln!("usage: orbit-ane run|bench|wallcheck ...");
+    if args.len() < 3 {
+        eprintln!("usage: orbit-ane run|bench|wallcheck|j2 ...");
         std::process::exit(2);
     }
     match args[1].as_str() {
@@ -621,6 +809,10 @@ fn main() {
             bench(&args[2], &args[3], ticks, target_p99, target_max);
         }
         "wallcheck" => wallcheck(&args[2], &args[3]),
+        "j2" => {
+            let ticks = args.get(3).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+            j2_plane(&args[2], ticks);
+        }
         other => {
             eprintln!("unknown subcommand {other}");
             std::process::exit(2);

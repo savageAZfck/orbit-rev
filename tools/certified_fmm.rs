@@ -990,16 +990,16 @@ fn dy_sqrt_iv(x: &Dyadic) -> DyIv {
     DyIv::new(lo, hi)
 }
 
-fn exact_direct(target: usize, pos: &[[f64; 3]], mass: &[f64]) -> [DyIv; 3] {
+fn exact_direct(target: usize, pos_dy: &[[Dyadic; 3]], mass_dy: &[Dyadic]) -> [DyIv; 3] {
     let mut acc = [DyIv::zero(), DyIv::zero(), DyIv::zero()];
-    let p = pos[target];
-    for j in 0..pos.len() {
+    let p = &pos_dy[target];
+    for j in 0..pos_dy.len() {
         if j == target {
             continue;
         }
-        let dx = d_from_f64(pos[j][0]).sub_exact(&d_from_f64(p[0]));
-        let dy = d_from_f64(pos[j][1]).sub_exact(&d_from_f64(p[1]));
-        let dz = d_from_f64(pos[j][2]).sub_exact(&d_from_f64(p[2]));
+        let dx = pos_dy[j][0].sub_exact(&p[0]);
+        let dy = pos_dy[j][1].sub_exact(&p[1]);
+        let dz = pos_dy[j][2].sub_exact(&p[2]);
         let r2 = dx
             .mul_exact(&dx)
             .add_exact(&dy.mul_exact(&dy))
@@ -1010,7 +1010,7 @@ fn exact_direct(target: usize, pos: &[[f64; 3]], mass: &[f64]) -> [DyIv; 3] {
         let root = dy_sqrt_iv(&r2);
         let r2_iv = DyIv::point(r2);
         let r3 = r2_iv.mul(&root);
-        let m_iv = DyIv::point(d_from_f64(mass[j]));
+        let m_iv = DyIv::point(mass_dy[j].clone());
         let inv = m_iv.div_pos(&r3);
         let ax = inv.mul(&DyIv::point(dx));
         let ay = inv.mul(&DyIv::point(dy));
@@ -1034,8 +1034,42 @@ fn dy_contains(outer: &DyIv, inner: &DyIv) -> bool {
 
 struct ExactCheck {
     targets: usize,
+    moderate_targets: usize,
+    big_targets: usize,
     fmm_contains_exact: bool,
     f64_contains_exact: bool,
+}
+
+fn exact_check_one(
+    t: usize,
+    pos: &[[f64; 3]],
+    mass: &[f64],
+    pos_dy: &[[Dyadic; 3]],
+    mass_dy: &[Dyadic],
+    st: &Stats,
+) -> (bool, bool) {
+    let ex = exact_direct(t, pos_dy, mass_dy);
+    let d = direct_target_interval(t, pos, mass);
+    let dv = [d.x, d.y, d.z];
+    let er = st.eval_by_target[t].as_ref().expect("exact check target not evaluated");
+    let f0 = [er.f.x, er.f.y, er.f.z];
+    let b = er.bound;
+    let mut fmm_ok = true;
+    let mut f64_ok = true;
+    for k in 0..3 {
+        let f64_iv = dy_from_f64_iv(dv[k]);
+        if !dy_contains(&f64_iv, &ex[k]) {
+            f64_ok = false;
+        }
+        let enc = dy_from_f64_iv(Iv::new(
+            next_down(f0[k].lo - b),
+            next_up(f0[k].hi + b),
+        ));
+        if !dy_contains(&enc, &ex[k]) {
+            fmm_ok = false;
+        }
+    }
+    (fmm_ok, f64_ok)
 }
 
 fn exact_dyadic_check(
@@ -1048,45 +1082,74 @@ fn exact_dyadic_check(
     mass_b: &[f64],
     st_b: &Stats,
 ) -> ExactCheck {
-    let mut count = 0usize;
-    let mut fmm_ok = true;
-    let mut f64_ok = true;
-    let check_one = |t: usize,
-                     pos: &[[f64; 3]],
-                     mass: &[f64],
-                     st: &Stats,
-                     count: &mut usize,
-                     fmm_ok: &mut bool,
-                     f64_ok: &mut bool| {
-        let ex = exact_direct(t, pos, mass);
-        let d = direct_target_interval(t, pos, mass);
-        let dv = [d.x, d.y, d.z];
-        let er = st.eval_by_target[t].as_ref().expect("exact check target not evaluated");
-        let f0 = [er.f.x, er.f.y, er.f.z];
-        let b = er.bound;
-        for k in 0..3 {
-            let f64_iv = dy_from_f64_iv(dv[k]);
-            if !dy_contains(&f64_iv, &ex[k]) {
-                *f64_ok = false;
-            }
-            let enc = dy_from_f64_iv(Iv::new(
-                next_down(f0[k].lo - b),
-                next_up(f0[k].hi + b),
-            ));
-            if !dy_contains(&enc, &ex[k]) {
-                *fmm_ok = false;
-            }
-        }
-        *count += 1;
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    let pos_dy_m: Vec<[Dyadic; 3]> = pos_m
+        .iter()
+        .map(|p| [d_from_f64(p[0]), d_from_f64(p[1]), d_from_f64(p[2])])
+        .collect();
+    let mass_dy_m: Vec<Dyadic> = mass_m.iter().map(|&m| d_from_f64(m)).collect();
+    let pos_dy_b: Vec<[Dyadic; 3]> = pos_b
+        .iter()
+        .map(|p| [d_from_f64(p[0]), d_from_f64(p[1]), d_from_f64(p[2])])
+        .collect();
+    let mass_dy_b: Vec<Dyadic> = mass_b.iter().map(|&m| d_from_f64(m)).collect();
+    let mut tasks: Vec<(u8, usize)> = Vec::with_capacity(moderate_targets.len() + big_targets.len());
     for &t in moderate_targets {
-        check_one(t, pos_m, mass_m, st_m, &mut count, &mut fmm_ok, &mut f64_ok);
+        tasks.push((0, t));
     }
     for &t in big_targets {
-        check_one(t, pos_b, mass_b, st_b, &mut count, &mut fmm_ok, &mut f64_ok);
+        tasks.push((1, t));
+    }
+    let nthreads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(tasks.len().max(1));
+    let next = AtomicUsize::new(0);
+    let results: Vec<(u8, bool, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..nthreads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, AtomicOrdering::Relaxed);
+                        if i >= tasks.len() {
+                            break;
+                        }
+                        let (which, t) = tasks[i];
+                        let (fmm_ok, f64_ok) = if which == 0 {
+                            exact_check_one(t, pos_m, mass_m, &pos_dy_m, &mass_dy_m, st_m)
+                        } else {
+                            exact_check_one(t, pos_b, mass_b, &pos_dy_b, &mass_dy_b, st_b)
+                        };
+                        out.push((which, fmm_ok, f64_ok));
+                    }
+                    out
+                })
+            })
+            .collect();
+        let mut all = Vec::new();
+        for h in handles {
+            all.extend(h.join().expect("exact-dyadic worker panicked"));
+        }
+        all
+    });
+    let mut moderate_count = 0usize;
+    let mut big_count = 0usize;
+    let mut fmm_ok = true;
+    let mut f64_ok = true;
+    for (which, f, d) in results {
+        if which == 0 {
+            moderate_count += 1;
+        } else {
+            big_count += 1;
+        }
+        fmm_ok &= f;
+        f64_ok &= d;
     }
     ExactCheck {
-        targets: count,
+        targets: moderate_count + big_count,
+        moderate_targets: moderate_count,
+        big_targets: big_count,
         fmm_contains_exact: fmm_ok,
         f64_contains_exact: f64_ok,
     }
@@ -1115,12 +1178,17 @@ fn main() {
     sample.dedup();
     let st_b = check_targets(&sample, &pos_b, &mass_b, &cells_b, root_b, &leaf_b);
 
-    // Independent exact-dyadic cross-check on a fixed subset of targets.
-    let exact_m: Vec<usize> = vec![0, 17, 123, 400];
-    let exact_b: Vec<usize> = vec![sample[0], sample[sample.len() / 2], sample[sample.len() - 1]];
+    // Independent exact-dyadic cross-check on every evaluated target:
+    // all 512 moderate targets and all 32 sampled 50k-cloud targets.
+    let exact_m: Vec<usize> = all_m.clone();
+    let exact_b: Vec<usize> = sample.clone();
     let ex = exact_dyadic_check(
         &exact_m, &pos_m, &mass_m, &st_m, &exact_b, &pos_b, &mass_b, &st_b,
     );
+    let exact_expected = all_m.len() + sample.len();
+    let exact_all = ex.targets == exact_expected
+        && ex.moderate_targets == all_m.len()
+        && ex.big_targets == sample.len();
 
     let max_bound = st_m.max_bound.max(st_b.max_bound);
     let max_bound_rel = st_m.max_bound_rel.max(st_b.max_bound_rel);
@@ -1178,11 +1246,15 @@ fn main() {
     println!("certified_fmm_max_local_taylor_bound {:.9e}", st_m.max_taylor.max(st_b.max_taylor));
     println!("certified_fmm_exact_dyadic_backend exact_120bit_dyadic_interval");
     println!("certified_fmm_exact_dyadic_targets {}", ex.targets);
+    println!("certified_fmm_exact_targets {}", ex.targets);
+    println!("certified_fmm_exact_moderate_targets {}", ex.moderate_targets);
+    println!("certified_fmm_exact_50k_targets {}", ex.big_targets);
+    println!("certified_fmm_exact_all_targets {}", if exact_all { 1 } else { 0 });
     println!("certified_fmm_exact_dyadic_enclosure_contains_direct {}", if ex.fmm_contains_exact { 1 } else { 0 });
     println!("certified_fmm_exact_dyadic_f64_interval_contains_exact {}", if ex.f64_contains_exact { 1 } else { 0 });
     println!("certified_fmm_exact_dyadic_result {}", if ex.fmm_contains_exact && ex.f64_contains_exact { "ok" } else { "fail" });
     println!("certified_fmm_result ok");
-    if !bound_holds || !strict_ok || tight_rejected != 1 || !ex.fmm_contains_exact || !ex.f64_contains_exact {
+    if !bound_holds || !strict_ok || tight_rejected != 1 || !exact_all || !ex.fmm_contains_exact || !ex.f64_contains_exact {
         std::process::exit(1);
     }
 }
