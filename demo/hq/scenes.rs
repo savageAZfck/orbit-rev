@@ -149,38 +149,37 @@ pub fn draw_scene1(c: &mut Canvas, pre: &Pre, tl: f32) {
         c.tag(lx, ly + 10.0, 10.0, &pre.f_mono, "TRACKED SAT / LEO 550 KM", A4, 0.92);
     }
 
-    c.tag(PX + 26.0, PY + 34.0, 10.0, &pre.f_mono, "3D EARTH / LEO ORBITAL SHELL + KESSLER DEBRIS CLOUD", [0.72, 0.90, 1.0], 0.90);
+    c.tag(PX + 26.0, PY + 34.0, 10.0, &pre.f_mono, "3D EARTH / 72-SHELL KESSLER MODEL / DEBRIS CLOUD SCHEMATIC", [0.72, 0.90, 1.0], 0.90);
     legend(c, pre, PX + PW - 26.0, PY + 34.0, [0.62, 0.94, 1.0], "SATELLITE", 1.0);
     legend(c, pre, PX + PW - 26.0, PY + 54.0, [1.0, 0.58, 0.26], "DEBRIS", 1.0);
-    c.tag(PX + 26.0, PY + PH - 28.0, 10.0, &pre.f_mono, "48 CONSTELLATION SATS / 200 DEBRIS / 3 SHELLS", [0.94, 0.84, 0.62], 0.88);
+    c.tag(PX + 26.0, PY + PH - 28.0, 10.0, &pre.f_mono, "14,577 CATALOG OBJECTS / 72 MASTER-8 SHELLS / 73 LOCAL MISSING-RCS DEBRIS", [0.94, 0.84, 0.62], 0.88);
     c.reset_clip();
     c.rrect_stroke(PX, PY, PW, PH, 16.0, 1.0, accent, 0.45);
 
     // Right panel.
     c.panel(RX, PY, RW, PH, accent);
-    panel_header(c, pre, RX, PY, RW, "ORBIT SYMPLECTIC", "INTEGER KEPLER-SPLITTING PROPAGATOR / EXACT DISCRETE ENERGY", accent);
+    panel_header(c, pre, RX, PY, RW, "KESSLER CASCADE MODEL", "72-SHELL NONLINEAR QUADRATIC TRANSPORT / TIGHTENED INTERVALS", accent);
     let rows = [
-        RowSpec { label: "KERNEL", value: "3D KEPLER-SPLIT", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
-        RowSpec { label: "BODIES", value: "2 + DEBRIS", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
-        RowSpec { label: "ENERGY STEP DELTA", value: "0", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
-        RowSpec { label: "ENERGY DRIFT", value: "0", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
-        RowSpec { label: "MOMENTUM DELTA", value: "0", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
-        RowSpec { label: "ANGULAR MOMENTUM DELTA", value: "0", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
-        RowSpec { label: "STORED SNAPSHOTS", value: "0", vcol: A4, vk: 0.98 },
-        RowSpec { label: "REVCHECK MAX DELTA", value: "0", vcol: A4, vk: 0.98 },
-        RowSpec { label: "LANDAUER", value: "0.000E0 J", vcol: A4, vk: 0.98 },
+        RowSpec { label: "CATALOG OBJECTS", value: "14,577", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
+        RowSpec { label: "MASTER-8 SHELLS", value: "72", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
+        RowSpec { label: "PAYLOAD d_eq MEDIAN", value: "9.046 M", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
+        RowSpec { label: "MISSING-RCS DEBRIS", value: "73 LOCAL / 0 GLOBAL", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
+        RowSpec { label: "YIELD [1993, 3000]", value: "OBS LB / CAP UB", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
+        RowSpec { label: "NONLINEAR COLLAPSE", value: "1-3 YEARS", vcol: A4, vk: 0.98 },
+        RowSpec { label: "TANGENT RHO", value: "7.216-19.963", vcol: A4, vk: 0.98 },
+        RowSpec { label: "PRINCIPAL BLOCK", value: "EXACT DYADIC", vcol: A4, vk: 0.98 },
+        RowSpec { label: "RCS SCENARIO", value: "386-1444 YR", vcol: [0.76, 0.95, 1.0], vk: 0.95 },
     ];
     let x = RX + 36.0;
     let right = RX + RW - 36.0;
     for (i, row) in rows.iter().enumerate() {
         receipt_row(c, pre, x, right, PY + 110.0 + i as f32 * 47.0, tl, 0.40 + i as f32 * 0.26, row, accent);
     }
-    // Live tick + constant energy strip.
+    // Collapse bracket strip.
     let yy = PY + 552.0;
-    let tick = 1240u32 + (tl * 978.0) as u32;
-    c.text(x, yy + 16.0, 10.5, &pre.f_medium, "ORBIT TICK", 1.2, MUTED, 0.9, Align::Left);
-    c.text(right, yy + 18.0, 20.0, &pre.f_mono, &format!("{:08}", tick), 1.0, [0.82, 0.96, 1.0], 0.95, Align::Right);
-    // Energy graph box.
+    c.text(x, yy + 16.0, 10.5, &pre.f_medium, "COLLAPSE BRACKET", 1.2, MUTED, 0.9, Align::Left);
+    c.text(right, yy + 18.0, 20.0, &pre.f_mono, "[1, 3] YR", 1.0, A4, 0.97, Align::Right);
+    // Collapse timeline box.
     let gy = yy + 32.0;
     let gh = 46.0;
     c.rrect(x, gy, right - x, gh, 6.0, [0.03, 0.06, 0.09], 0.75);
@@ -189,16 +188,16 @@ pub fn draw_scene1(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.add_rect(x + 6.0, mid - 1.0, right - x - 12.0, 2.0, accent, 0.80);
     let hx = x + 8.0 + (right - x - 16.0) * clamp01(tl / 7.6);
     c.dot(hx, mid, 2.6, accent, 0.95);
-    c.text(x, gy + gh + 16.0, 9.5, &pre.f_mono, "ENERGY 614 -> 614 / DRIFT 0 / FLAT SPECTRUM", 0.6, [0.55, 0.72, 0.84], 0.88, Align::Left);
+    c.text(x, gy + gh + 16.0, 9.0, &pre.f_mono, "MONOTONE ENDPOINT ITERATION / GROWTH CERTIFIED / 10X THRESHOLD", 0.6, [0.55, 0.72, 0.84], 0.88, Align::Left);
     // Footer chip.
     let chip_y = gy + gh + 28.0;
     c.rrect(x, chip_y, right - x, 26.0, 7.0, mulc(accent, 0.10), 0.85);
     c.rrect_stroke(x, chip_y, right - x, 26.0, 7.0, 0.8, accent, 0.35);
-    c.text(x + 12.0, chip_y + 17.5, 10.0, &pre.f_mono, "ANE TICK p50 89.3 US / LIMIT 150 US / PASS", 0.5, [0.80, 0.93, 1.0], 0.92, Align::Left);
+    c.text(x + 12.0, chip_y + 17.5, 8.5, &pre.f_mono, "CROSS-SECTION 0.005595..272.529 M2 / TRUE TANGENT JACOBIAN AT N0", 0.4, [0.80, 0.93, 1.0], 0.92, Align::Left);
 
     // Bottom stat line.
-    c.text(64.0, 900.0, 11.0, &pre.f_mono, "ENERGY DELTA 0 / MOMENTUM DELTA 0 / ANGULAR MOMENTUM DELTA 0 / REVCHECK MAX DELTA 0", 0.7, [0.58, 0.80, 0.92], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "QUANT 2MM / 0.02 M/S / DT 0.1 S / EGM96 8x8 + DRAG + SRP + SUN/MOON / DRIFT 0", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 900.0, 11.0, &pre.f_mono, "KESSLER MAIN MODEL / 14,577 OBJECTS / 72 SHELLS / PAYLOAD d_eq MEDIAN 9.046 M / MISSING-RCS 73 LOCAL", 0.5, [0.58, 0.80, 0.92], 0.88, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "PROJECTED-AREA BOX d_eq / SHELL-LOCAL BOUNDS / YIELD [1993, 3000] / COLLAPSE [1, 3] YR / TANGENT RHO [7.216, 19.963]", 0.4, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 2
@@ -374,7 +373,7 @@ pub fn draw_scene2(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "FULL FOSTER-ESTES P_c 26241 PPM / NASA CDM 159.6 VS 160.1 PPM / 31 FIELDS", 0.4, [0.86, 0.80, 1.0], 0.92, Align::Left);
 
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "COMPOSED EPS 1.5 <= BUDGET 2.0 / WRONG-KEY COLLISIONS 0 / OVER-BUDGET FAILS CLOSED", 0.6, [0.74, 0.62, 0.94], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "GARBLED 2x2 COV ACC 200 128 -24 / FULL 2D FOSTER-ESTES DISK INTEGRAL / HBR 4 / MC 88 PPM", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "RECORDED EISCAT RADAR RMS 2.679 M / KRAWCZYK 0.5743 / RECORDED LAGEOS-1 SLR 179 PTS / 236 SEG / CONTRACTION 1.567E-4", 0.4, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 3
@@ -494,7 +493,7 @@ pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
         RowSpec { label: "DELTA-V BURN", value: "12", vcol: [0.84, 1.0, 0.92], vk: 0.95 },
         RowSpec { label: "MISS AFTER BURN", value: &miss_s, vcol: A4, vk: 0.98 },
         RowSpec { label: "COLLISION AVOIDED", value: "1", vcol: A4, vk: 0.98 },
-        RowSpec { label: "RADAR UDP LOCK", value: "1", vcol: [0.84, 1.0, 0.92], vk: 0.95 },
+        RowSpec { label: "RECORDED RADAR FIT", value: "16 OBS / 2.679 M", vcol: [0.84, 1.0, 0.92], vk: 0.95 },
         RowSpec { label: "CONSTELLATION", value: "1024", vcol: [0.84, 1.0, 0.92], vk: 0.95 },
         RowSpec { label: "MESH SEAM DELTA", value: "0", vcol: [0.78, 0.94, 1.0], vk: 0.95 },
     ];
@@ -522,7 +521,7 @@ pub fn draw_scene3(c: &mut Canvas, pre: &Pre, tl: f32) {
     c.text(x + 12.0, chip_y + 17.5, 9.0, &pre.f_mono, "CRASH EXPOSURE 40 EVENTS / 48 S / COLLAPSE TICK 14 / REWIND DELTA 0", 0.4, [0.82, 0.96, 0.88], 0.92, Align::Left);
 
     c.text(64.0, 900.0, 11.0, &pre.f_mono, "MISS 3 -> 10 / DELTA-V 12 / BURN TICK 13 / COLLISION AVOIDED 1 / ANE < 150 US", 0.6, [0.72, 0.98, 0.78], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "CALIBRATED FLUX 4.45E-4 M-2 YR-1 / CRASH CLOCK 615 YR PER SAT / 10K CONSTELLATION 0.0615 YR", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "ANE J2 FP16 PLANE / 32 LANES / MAX ABS 1.175E-6 / MAX REL 2.253E-3 / CPU PARITY 1 / HWX EMITTED", 0.45, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ scene 4
@@ -699,7 +698,7 @@ pub fn draw_scene4(c: &mut Canvas, pre: &Pre, tl: f32) {
     }
 
     c.text(64.0, 900.0, 10.0, &pre.f_mono, "REAL 3D FMM 25K CATALOG / REL RMS 5.0E-5 / 5.5X VS DIRECT / HASH == BRUTE FORCE / MAX DELTA 0", 0.5, [0.90, 0.82, 0.66], 0.88, Align::Left);
-    c.text(64.0, 926.0, 10.0, &pre.f_mono, "MULTIPOLE STENCIL 192 OPS / 320 OPS PER TICK / 32 CELLS / 256 PACKED LANES / SHARDS 2 / MOMENTUM DELTA 0", 0.5, DIM, 0.95, Align::Left);
+    c.text(64.0, 926.0, 10.0, &pre.f_mono, "EXACT 64-BIT J2 GATE PLANE / 3,492,171 GATES / 632,953 WIRES / GARBAGE 0 / LANDAUER 0.0 J / PARITY 288/288", 0.4, DIM, 0.95, Align::Left);
 }
 
 // ------------------------------------------------------------ intro / outro
@@ -745,7 +744,7 @@ pub fn draw_intro(c: &mut Canvas, pre: &Pre, tl: f32) {
     let a_sub = smoothstep(0.75, 1.45, tl) * out;
     c.text(cx, 636.0, 18.0, &pre.f_medium, "REVERSIBLE 3D ORBITAL MECHANICS + KESSLER DEFENSE", 4.0, [0.80, 0.90, 1.0], 0.92 * a_sub, Align::Center);
     let a_small = smoothstep(1.15, 1.85, tl) * out;
-    c.text(cx, 676.0, 11.0, &pre.f_mono, "PURE COYOTE-APPLE / RUST / BARE APPLE NEURAL ENGINE", 2.0, MUTED, 0.88 * a_small, Align::Center);
+    c.text(cx, 676.0, 11.0, &pre.f_mono, "TIGHTENED KESSLER / RECORDED RADAR + SLR / ANE J2 / EXACT 64-BIT GATE PLANE", 2.0, MUTED, 0.88 * a_small, Align::Center);
     c.text(cx, 424.0, 10.5, &pre.f_mono, "PROOF FILM", 5.0, A1, 0.80 * p * out, Align::Center);
     // Small corner ticks around the title block.
     let bw = 520.0;
@@ -774,10 +773,10 @@ pub fn draw_outro(c: &mut Canvas, pre: &Pre, tl: f32) {
     let cards: [(&str, &str, Col); 6] = [
         ("MAX|DELTA|", "0.000000", A4),
         ("LANDAUER COST", "0.000E0 J", A3),
-        ("FULL FOSTER-ESTES", "26241 PPM", A1),
-        ("CATALOG SCALE", "25,000 OBJECTS", A1),
-        ("BASE ANE TICK", "p50 89.3 US", A3),
-        ("VERILOG == VM == ANE", "BIT-EXACT", A2),
+        ("KESSLER COLLAPSE", "1-3 YEARS", A4),
+        ("RECORDED SLR FIT", "179 PTS / 236 SEG", A2),
+        ("ANE J2 MAX ABS", "1.175E-6", A3),
+        ("EXACT J2 GATE PLANE", "3,492,171 GATES", A1),
     ];
     let cw = 566.0f32;
     let ch = 126.0f32;
@@ -831,7 +830,7 @@ pub fn draw_chrome(c: &mut Canvas, pre: &Pre, t: f32, accent: Col) {
     // Bottom chapter timeline.
     let bounds = [(T_S1, T_S2), (T_S2, T_S3), (T_S3, T_S4), (T_S4, T_OUTRO)];
     let labels = [
-        "01  ORBITAL SHELL",
+        "01  KESSLER MODEL",
         "02  BLIND SCREENING",
         "03  AVOIDANCE BURN",
         "04  EXACT REWIND",
